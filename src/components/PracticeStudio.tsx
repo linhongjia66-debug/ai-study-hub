@@ -173,30 +173,29 @@ export function PracticeStudio({
 
   return (
     <div className="stack-lg">
+      <div className="ios-large-title-bar">
+        <div>
+          <h1 className="ios-large-title">AI 出题</h1>
+          <p className="ios-large-subtitle">针对错题薄弱点换情境出变式题，配 3 级提示与在线批改</p>
+        </div>
+      </div>
+
       <section className="panel stack-md">
-        <div className="section-head">
-          <div>
-            <h2>AI 精准举一反三出题</h2>
-            <p className="meta-muted">
-              针对错题弱项换情境出变式题，配 3 级阶梯提示与在线 AI 批改。
-            </p>
-          </div>
-          <div className="segmented">
-            <button
-              type="button"
-              className={sourceMode === "mistake" ? "active" : ""}
-              onClick={() => setSourceMode("mistake")}
-            >
-              基于错题本出题
-            </button>
-            <button
-              type="button"
-              className={sourceMode === "custom" ? "active" : ""}
-              onClick={() => setSourceMode("custom")}
-            >
-              自定义知识点
-            </button>
-          </div>
+        <div className="ios-segmented">
+          <button
+            type="button"
+            className={sourceMode === "mistake" ? "active" : ""}
+            onClick={() => setSourceMode("mistake")}
+          >
+            基于错题本出题
+          </button>
+          <button
+            type="button"
+            className={sourceMode === "custom" ? "active" : ""}
+            onClick={() => setSourceMode("custom")}
+          >
+            自定义知识点
+          </button>
         </div>
 
         {sourceMode === "mistake" ? (
@@ -246,44 +245,48 @@ export function PracticeStudio({
           </div>
         )}
 
-        <div className="practice-config-row">
-          <div className="chip-group">
-            <span className="meta-muted">难度：</span>
-            {DIFFICULTIES.map((d) => (
-              <button
-                key={d}
-                type="button"
-                className={`chip ${difficulty === d ? "active" : ""}`}
-                onClick={() => setDifficulty(d)}
-              >
-                {d}
-              </button>
-            ))}
+        <div className="stack-sm">
+          <div className="field">
+            <span>变式难度</span>
+            <div className="ios-segmented">
+              {DIFFICULTIES.map((d) => (
+                <button
+                  key={d}
+                  type="button"
+                  className={difficulty === d ? "active" : ""}
+                  onClick={() => setDifficulty(d)}
+                >
+                  {d}
+                </button>
+              ))}
+            </div>
           </div>
 
-          <div className="chip-group">
-            <span className="meta-muted">题数：</span>
-            {[1, 2, 3].map((n) => (
-              <button
-                key={n}
-                type="button"
-                className={`chip soft ${count === n ? "active" : ""}`}
-                onClick={() => setCount(n)}
-              >
-                {n} 题
-              </button>
-            ))}
-          </div>
+          <div className="practice-config-row">
+            <div className="ios-segmented auto" style={{ minWidth: 180 }}>
+              {[1, 2, 3].map((n) => (
+                <button
+                  key={n}
+                  type="button"
+                  className={count === n ? "active" : ""}
+                  onClick={() => setCount(n)}
+                >
+                  {n} 题
+                </button>
+              ))}
+            </div>
 
-          <button
-            type="button"
-            className="btn-primary"
-            disabled={generating}
-            onClick={handleGenerate}
-          >
-            {generating ? <LoaderCircle size={16} className="spin" /> : <Sparkles size={16} />}
-            {generating ? "DeepSeek 命题中…" : "立即 AI 出题"}
-          </button>
+            <button
+              type="button"
+              className="btn-primary"
+              style={{ flex: 1, minHeight: 48 }}
+              disabled={generating}
+              onClick={handleGenerate}
+            >
+              {generating ? <LoaderCircle size={17} className="spin" /> : <Sparkles size={17} />}
+              {generating ? "DeepSeek 命题中…" : "立即 AI 出题"}
+            </button>
+          </div>
         </div>
 
         {genError && <div className="alert error">{genError}</div>}

@@ -74,6 +74,7 @@ export function SettingsModal({
       }}
     >
       <div className="modal-card wide" role="dialog" aria-modal="true" aria-label="DeepSeek 与数据设置">
+        <div className="ios-sheet-handle" aria-hidden="true" />
         <div className="modal-head">
           <div>
             <h2>DeepSeek 接入与数据备份</h2>

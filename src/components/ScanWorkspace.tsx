@@ -6,14 +6,13 @@ import {
   Camera,
   Check,
   CheckCircle2,
-  ChevronRight,
   Compass,
+  Image as ImageIcon,
   Layers,
   LoaderCircle,
   MoreHorizontal,
   Sparkles,
   Trash2,
-  Upload,
   X,
   Zap,
 } from "lucide-react";
@@ -583,75 +582,81 @@ export function ScanWorkspace({
       />
 
       {!imageDataUrl ? (
-        /* 未上传图片态：极简零门槛拍照入口 */
+        /* 未上传图片态：苹果原生 Large Title + 分层拍摄卡 + Inset Grouped 偏好设置 */
         <div className="stack-lg">
-          <section className="panel hero-strip">
+          <div className="ios-large-title-bar">
             <div>
-              <h2>模块一 · 拍题搜题（整页切题聚光灯 + 一键收错题）</h2>
-              <p>
-                拍完直接像作业帮一样智能框出整页每道题：点哪个题号就亮哪题、秒看 AI 规范解析；真正不会的题 1 键收录进错题本。
-                {isLiveAi
-                  ? ` 当前模型：${settings.visionModel}。`
-                  : " 当前为无 Key 演示模式，可点击右侧试玩样例。"}
+              <h1 className="ios-large-title">拍题搜题</h1>
+              <p className="ios-large-subtitle">
+                整页按大题切块 · 点题号秒看解析
+                {isLiveAi ? ` · ${settings.visionModel}` : " · 支持样卷试玩"}
               </p>
             </div>
-            <button type="button" className="btn-secondary" onClick={loadDemoImage}>
-              <Sparkles size={16} />
-              加载示例作业试玩
+          </div>
+
+          <section
+            className="ios-camera-card"
+            onDragOver={(e) => e.preventDefault()}
+            onDrop={(e) => {
+              e.preventDefault();
+              const f = e.dataTransfer.files?.[0];
+              if (f) void handleFile(f);
+            }}
+          >
+            <div className="ios-camera-glyph">
+              <Camera size={30} />
+            </div>
+            <div>
+              <h2>拍整页作业或试卷</h2>
+              <p>上传后自动识别每道完整大题，也可在桌面直接按 Ctrl + V 粘贴截图</p>
+            </div>
+            <div className="ios-camera-actions">
+              <button
+                type="button"
+                className="btn-primary wide"
+                onClick={() => cameraInputRef.current?.click()}
+              >
+                <Camera size={18} />
+                拍照识题
+              </button>
+              <button
+                type="button"
+                className="btn-secondary wide"
+                onClick={() => fileInputRef.current?.click()}
+              >
+                <ImageIcon size={18} />
+                从相册选取
+              </button>
+            </div>
+            <button type="button" className="btn-text" onClick={loadDemoImage}>
+              <Sparkles size={15} />
+              加载高一物理样卷试玩
             </button>
           </section>
 
-          <section className="panel">
-            <div
-              className="dropzone"
-              onDragOver={(e) => e.preventDefault()}
-              onDrop={(e) => {
-                e.preventDefault();
-                const f = e.dataTransfer.files?.[0];
-                if (f) void handleFile(f);
-              }}
-            >
-              <div className="dropzone-icon">
-                <Camera size={28} />
-              </div>
-              <h3>拍整页作业 / 试卷，或按 Ctrl + V 粘贴截图</h3>
-              <p>上传后自动切出每道完整题目，点击题号直接看解析</p>
-              <div className="dropzone-actions">
+          <div className="ios-section-header">笔迹颜色约定</div>
+          <div className="ios-group">
+            {(Object.keys(PEN_CONVENTION_LABEL) as PenConvention[]).map((k) => {
+              const selected = penConvention === k;
+              return (
                 <button
+                  key={k}
                   type="button"
-                  className="btn-primary"
-                  onClick={() => cameraInputRef.current?.click()}
+                  className="ios-row ios-row-btn"
+                  onClick={() => setPenConvention(k)}
                 >
-                  <Camera size={17} />
-                  手机拍照上传
+                  <div className="ios-row-main">
+                    <span className="ios-row-title">{PEN_CONVENTION_LABEL[k]}</span>
+                  </div>
+                  {selected && (
+                    <span className="ios-row-trailing" style={{ color: "var(--brand)" }}>
+                      <Check size={18} />
+                    </span>
+                  )}
                 </button>
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  onClick={() => fileInputRef.current?.click()}
-                >
-                  <Upload size={17} />
-                  选择本地图片
-                </button>
-              </div>
-            </div>
-
-            <div className="landing-pen-bar">
-              <span className="meta-muted">笔迹颜色约定：</span>
-              <div className="chip-group">
-                {(Object.keys(PEN_CONVENTION_LABEL) as PenConvention[]).map((k) => (
-                  <button
-                    key={k}
-                    type="button"
-                    className={`chip soft ${penConvention === k ? "active" : ""}`}
-                    onClick={() => setPenConvention(k)}
-                  >
-                    {PEN_CONVENTION_LABEL[k]}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </section>
+              );
+            })}
+          </div>
         </div>
       ) : (
         /* 作业帮沉浸式工作区 */
@@ -801,52 +806,44 @@ export function ScanWorkspace({
             )}
           </div>
 
-          {/* 白色大圆角结果抽屉（仿作业帮 Bottom Sheet） */}
+          {/* iOS 大圆角结果抽屉（Segmented Control + 无框中框分组排版） */}
           <section className="zyb-sheet">
             <div className="zyb-sheet-handle" aria-hidden="true" />
 
-            <div className="zyb-sheet-tabs">
-              <div className="zyb-tabs-left">
+            <div className="zyb-sheet-header-row">
+              <div className="ios-segmented" style={{ flex: 1 }}>
                 <button
                   type="button"
-                  className={`zyb-tab-btn ${sheetTab === "answer" ? "active" : ""}`}
+                  className={sheetTab === "answer" ? "active" : ""}
                   onClick={() => setSheetTab("answer")}
                 >
-                  AI 规范解析
+                  规范解析
                 </button>
                 <button
                   type="button"
-                  className={`zyb-tab-btn ${sheetTab === "diagnosis" ? "active" : ""}`}
+                  className={sheetTab === "diagnosis" ? "active" : ""}
                   onClick={() => setSheetTab("diagnosis")}
                 >
-                  原答与错因
+                  原答错因
                 </button>
                 <button
                   type="button"
-                  className={`zyb-tab-btn ai-gold ${sheetTab === "guide" ? "active" : ""}`}
+                  className={sheetTab === "guide" ? "active" : ""}
                   onClick={() => setSheetTab("guide")}
                 >
-                  <Sparkles size={14} />
-                  一步一步教
+                  一步步教
                 </button>
               </div>
 
               <button
                 type="button"
-                className="icon-btn tiny"
+                className="icon-btn"
                 title="识卷笔迹与筛题设置"
                 aria-label="识卷高级设置"
                 onClick={() => setShowScanOptions(true)}
               >
                 <MoreHorizontal size={18} />
               </button>
-            </div>
-
-            <div className="zyb-tip-banner" onClick={() => setInteractionMode("draw")}>
-              <span>
-                识别区域偏差或漏题？可点画布右上角「手动框题」微调，或点「使用原图」整图识别
-              </span>
-              <ChevronRight size={15} />
             </div>
 
             {scanError && <div className="alert error">{scanError}</div>}
@@ -871,7 +868,7 @@ export function ScanWorkspace({
                   <p>即可在此查看该题目的标准答案、原答对比与 DeepSeek 引导。</p>
                 </div>
               ) : (
-                <div className="stack-md">
+                <div className="stack-sm">
                   {/* 顶部标题行 + 1 键收录按钮 */}
                   <div className="zyb-result-head">
                     <div className="tag-group">
@@ -891,49 +888,48 @@ export function ScanWorkspace({
                       }
                     >
                       <BookmarkPlus size={15} />
-                      {isCurrentSaved ? "✓ 已收录错题本" : "☆ 收录错题本"}
+                      {isCurrentSaved ? "已收录" : "收录错题"}
                     </button>
                   </div>
 
                   {sheetTab === "answer" && (
-                    <div className="stack-md">
-                      <div>
+                    <div>
+                      <div className="zyb-clean-section">
                         <div className="zyb-sec-label">识别题目</div>
                         <div className="rendered-stem">
                           <MathMarkdown content={currentCandidate.stem} />
                         </div>
                       </div>
 
-                      <div className="solve-answer-box">
-                        <div>
-                          <span className="detail-label">参考答案</span>
-                          <MathMarkdown content={currentCandidate.correctAnswer} />
-                        </div>
-                        <div style={{ marginTop: 12 }}>
-                          <span className="detail-label">规范分步解析</span>
-                          <MathMarkdown content={currentCandidate.analysis} />
-                        </div>
+                      <div className="zyb-clean-section">
+                        <div className="zyb-sec-label">参考答案</div>
+                        <MathMarkdown content={currentCandidate.correctAnswer} />
+                      </div>
+
+                      <div className="zyb-clean-section">
+                        <div className="zyb-sec-label">规范分步解析</div>
+                        <MathMarkdown content={currentCandidate.analysis} />
                       </div>
                     </div>
                   )}
 
                   {sheetTab === "diagnosis" && (
                     <div className="stack-md">
-                      <div className="candidate-details" style={{ gridTemplateColumns: "1fr" }}>
-                        <div>
-                          <span className="detail-label">学生黑笔原答</span>
+                      <div>
+                        <div className="zyb-clean-section">
+                          <div className="zyb-sec-label">学生黑笔原答</div>
                           <MathMarkdown content={currentCandidate.studentAnswer} />
                         </div>
-                        <div>
-                          <span className="detail-label">红/蓝笔订正与批改痕迹</span>
+                        <div className="zyb-clean-section">
+                          <div className="zyb-sec-label">红/蓝笔订正与批改痕迹</div>
                           <MathMarkdown
                             content={currentCandidate.correctionNote || "未发现红/蓝笔订正痕迹"}
                           />
                         </div>
-                        <div>
-                          <span className="detail-label">
+                        <div className="zyb-clean-section">
+                          <div className="zyb-sec-label">
                             AI 错因分析（{currentCandidate.errorType}）
-                          </span>
+                          </div>
                           <MathMarkdown content={currentCandidate.errorReason} />
                         </div>
                       </div>
@@ -1060,6 +1056,7 @@ export function ScanWorkspace({
           }}
         >
           <div className="modal-card">
+            <div className="ios-sheet-handle" aria-hidden="true" />
             <div className="modal-head">
               <div>
                 <h2>搜题与笔迹设置</h2>

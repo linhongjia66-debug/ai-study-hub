@@ -2,12 +2,13 @@
 
 import { useEffect, useRef, useState } from "react";
 import {
+  ArrowUp,
   BookPlus,
   Compass,
-  ImagePlus,
   LoaderCircle,
+  Menu,
   MessageSquarePlus,
-  Send,
+  Plus,
   Sparkles,
   Trash2,
   X,
@@ -58,6 +59,7 @@ export function TutorChat({
   const [pendingImg, setPendingImg] = useState("");
   const [streaming, setStreaming] = useState(false);
   const [chatError, setChatError] = useState("");
+  const [showMobileDrawer, setShowMobileDrawer] = useState(false);
 
   const imgInputRef = useRef<HTMLInputElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
@@ -239,9 +241,40 @@ export function TutorChat({
 
   const isLiveAi = !!settings.apiKey.trim() || hasServerKey;
 
+  function renderThreadList(closeOnPick: boolean) {
+    return (
+      <div className="thread-list">
+        {threads.map((t) => (
+          <div key={t.id} className={`thread-item ${t.id === activeThread.id ? "active" : ""}`}>
+            <button
+              type="button"
+              className="thread-select-btn"
+              onClick={() => {
+                onSelectThread(t.id);
+                if (closeOnPick) setShowMobileDrawer(false);
+              }}
+            >
+              <span className="thread-title">{t.title}</span>
+            </button>
+            {threads.length > 1 && (
+              <button
+                type="button"
+                className="icon-btn tiny"
+                aria-label="删除对话"
+                onClick={() => onDeleteThread(t.id)}
+              >
+                <Trash2 size={14} />
+              </button>
+            )}
+          </div>
+        ))}
+      </div>
+    );
+  }
+
   return (
     <div className="chat-layout">
-      <aside className="panel thread-sidebar">
+      <aside className="thread-sidebar">
         <div className="thread-sidebar-head">
           <strong>问答历史</strong>
           <button
@@ -253,90 +286,62 @@ export function TutorChat({
             新对话
           </button>
         </div>
-
-        <div className="thread-list">
-          {threads.map((t) => (
-            <div
-              key={t.id}
-              className={`thread-item ${t.id === activeThread.id ? "active" : ""}`}
-            >
-              <button
-                type="button"
-                className="thread-select-btn"
-                onClick={() => onSelectThread(t.id)}
-              >
-                <span className="thread-mode-dot" title={t.mode === "step_by_step" ? "一步一步教" : "一键解答"}>
-                  {t.mode === "step_by_step" ? "🧭" : "⚡"}
-                </span>
-                <span className="thread-title">{t.title}</span>
-              </button>
-              {threads.length > 1 && (
-                <button
-                  type="button"
-                  className="icon-btn tiny"
-                  aria-label="删除对话"
-                  onClick={() => onDeleteThread(t.id)}
-                >
-                  <Trash2 size={14} />
-                </button>
-              )}
-            </div>
-          ))}
-        </div>
+        {renderThreadList(false)}
       </aside>
 
-      <section className="panel chat-main">
+      <section className="chat-main">
         <div className="chat-topbar">
-          <div className="mode-switch" role="tablist" aria-label="切换问答模式">
+          <button
+            type="button"
+            className="ios-circle-btn chat-mobile-drawer-btn"
+            aria-label="打开历史会话列表"
+            onClick={() => setShowMobileDrawer(true)}
+          >
+            <Menu size={17} />
+          </button>
+
+          <div className="chat-mode-capsule" role="tablist" aria-label="切换问答模式">
             <button
               type="button"
               role="tab"
               aria-selected={activeThread.mode === "step_by_step"}
-              className={`mode-btn ${activeThread.mode === "step_by_step" ? "active step" : ""}`}
+              className={activeThread.mode === "step_by_step" ? "active" : ""}
               onClick={() =>
                 onUpdateThread(activeThread.id, (t) => ({ ...t, mode: "step_by_step" }))
               }
             >
-              <Compass size={16} />
-              一步一步教
+              <Compass size={14} />
+              一步步教
             </button>
             <button
               type="button"
               role="tab"
               aria-selected={activeThread.mode === "direct_answer"}
-              className={`mode-btn ${activeThread.mode === "direct_answer" ? "active direct" : ""}`}
+              className={activeThread.mode === "direct_answer" ? "active" : ""}
               onClick={() =>
                 onUpdateThread(activeThread.id, (t) => ({ ...t, mode: "direct_answer" }))
               }
             >
-              <Zap size={16} />
+              <Zap size={14} />
               一键解答
             </button>
           </div>
 
-          <span className={`badge ${isLiveAi ? "ok" : "info"}`}>
-            {isLiveAi ? `DeepSeek · ${settings.chatModel}` : "无 Key 演示模式"}
-          </span>
-        </div>
-
-        <div className="mode-hint-bar">
-          {activeThread.mode === "step_by_step" ? (
-            <span>
-              <strong>一步一步教：</strong>
-              先拆条件、定位卡点、逐级引导你自己算出答案，避免一上来被剧透。
-            </span>
-          ) : (
-            <span>
-              <strong>一键解答：</strong>
-              直接输出规范分步解析、核心考点、易错坑点与同类题通法，适合快速订正。
-            </span>
-          )}
+          <button
+            type="button"
+            className="ios-circle-btn"
+            title={isLiveAi ? `DeepSeek · ${settings.chatModel} · 新建对话` : "新建对话"}
+            aria-label="新建对话"
+            onClick={() => onCreateThread(activeThread.mode)}
+          >
+            <MessageSquarePlus size={16} />
+          </button>
         </div>
 
         {linkedMistake && (
           <details className="linked-mistake-bar">
             <summary>
-              关联错题：[{linkedMistake.subject}] {linkedMistake.topic}（点此展开题干）
+              关联错题：[{linkedMistake.subject}] {linkedMistake.topic}（点击展开）
             </summary>
             <div className="linked-mistake-body">
               <MathMarkdown content={linkedMistake.stem} />
@@ -353,18 +358,21 @@ export function TutorChat({
 
             return (
               <div key={m.id} className={`bubble-row ${m.role}`}>
-                <div className="bubble-avatar">{m.role === "user" ? "我" : "AI"}</div>
-                <div className="bubble-content">
-                  <div className="bubble-meta">
-                    <span>{m.role === "user" ? "我" : "DeepSeek 辅导"}</span>
-                    {m.role === "assistant" && m.mode && (
-                      <span className={`mini-mode ${m.mode}`}>
-                        {m.mode === "step_by_step" ? "一步一步教" : "一键解答"}
-                      </span>
+                {m.role === "user" ? (
+                  <div className="bubble-user-pill">
+                    {m.imageDataUrl && (
+                      <img src={m.imageDataUrl} alt="提问附图" className="chat-attached-img" />
                     )}
+                    <MathMarkdown content={m.content} />
                   </div>
-
-                  <div className="bubble-box">
+                ) : (
+                  <div className="bubble-ai-flow">
+                    <div className="bubble-ai-badge">
+                      <Sparkles size={12} />
+                      <span>
+                        DeepSeek · {m.mode === "direct_answer" ? "一键解答" : "一步一步教"}
+                      </span>
+                    </div>
                     {m.imageDataUrl && (
                       <img src={m.imageDataUrl} alt="提问附图" className="chat-attached-img" />
                     )}
@@ -373,48 +381,52 @@ export function TutorChat({
                     ) : (
                       <span className="typing-dots">正在思考与整理步骤…</span>
                     )}
-                  </div>
 
-                  {m.role === "assistant" && m.content && !streaming && (
-                    <div className="bubble-actions">
-                      <button
-                        type="button"
-                        className="btn-ghost tiny"
-                        onClick={() => {
-                          onSaveMsgToMistake(
-                            linkedMistake?.stem || prevUser?.content || activeThread.title,
-                            m.content,
-                            prevUser?.imageDataUrl
-                          );
-                          onNotify("已整理收录进自动错题本！");
-                        }}
-                      >
-                        <BookPlus size={14} />
-                        收进错题本
-                      </button>
-                      <button
-                        type="button"
-                        className="btn-ghost tiny"
-                        onClick={() =>
-                          onGenerateFromChat(
-                            linkedMistake?.topic || activeThread.title,
-                            linkedMistake?.stem || prevUser?.content || m.content.slice(0, 120)
-                          )
-                        }
-                      >
-                        <Sparkles size={14} />
-                        照这道题出变式
-                      </button>
-                    </div>
-                  )}
-                </div>
+                    {m.content && !streaming && (
+                      <div className="bubble-actions">
+                        <button
+                          type="button"
+                          className="btn-ghost tiny"
+                          onClick={() => {
+                            onSaveMsgToMistake(
+                              linkedMistake?.stem || prevUser?.content || activeThread.title,
+                              m.content,
+                              prevUser?.imageDataUrl
+                            );
+                            onNotify("已整理收录进自动错题本！");
+                          }}
+                        >
+                          <BookPlus size={14} />
+                          收进错题本
+                        </button>
+                        <button
+                          type="button"
+                          className="btn-ghost tiny"
+                          onClick={() =>
+                            onGenerateFromChat(
+                              linkedMistake?.topic || activeThread.title,
+                              linkedMistake?.stem || prevUser?.content || m.content.slice(0, 120)
+                            )
+                          }
+                        >
+                          <Sparkles size={14} />
+                          照这道题出变式
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             );
           })}
           <div ref={endRef} />
         </div>
 
-        {chatError && <div className="alert error" style={{ margin: "0 18px 10px" }}>{chatError}</div>}
+        {chatError && (
+          <div className="alert error" style={{ margin: "0 14px 8px" }}>
+            {chatError}
+          </div>
+        )}
 
         <div className="chat-composer">
           {activeThread.mode === "step_by_step" && (
@@ -422,25 +434,32 @@ export function TutorChat({
               <button
                 type="button"
                 disabled={streaming}
-                onClick={() => sendMessage("我没太看懂这道题的切入点，能给我一个最小的起点提示吗？", "step_by_step")}
+                onClick={() =>
+                  sendMessage("我没太看懂这道题的切入点，能给我一个最小的起点提示吗？", "step_by_step")
+                }
               >
                 给个起点提示
               </button>
               <button
                 type="button"
                 disabled={streaming}
-                onClick={() => sendMessage("这一步我还是有点卡壳，能再拆细一点讲吗？", "step_by_step")}
+                onClick={() =>
+                  sendMessage("这一步我还是有点卡壳，能再拆细一点讲吗？", "step_by_step")
+                }
               >
-                这一步再讲细点
+                再拆细点讲
               </button>
               <button
                 type="button"
                 disabled={streaming}
                 onClick={() =>
-                  sendMessage("我卡住了，请切换到一键解答模式，直接给我完整规范解析和通法总结。", "direct_answer")
+                  sendMessage(
+                    "我卡住了，请切换到一键解答模式，直接给我完整规范解析和通法总结。",
+                    "direct_answer"
+                  )
                 }
               >
-                切「一键解答」看完整步骤
+                直接看完整解析
               </button>
             </div>
           )}
@@ -448,7 +467,7 @@ export function TutorChat({
           {pendingImg && (
             <div className="pending-img-bar">
               <img src={pendingImg} alt="待发送图片" />
-              <span className="meta-muted">已附带 1 张题目图片（将自动调用视觉模型）</span>
+              <span className="meta-muted">已附带 1 张题目图片</span>
               <button
                 type="button"
                 className="icon-btn tiny"
@@ -472,19 +491,19 @@ export function TutorChat({
             }}
           />
 
-          <div className="composer-box">
+          <div className="ios-composer-pill">
             <button
               type="button"
-              className="icon-btn"
+              className="ios-composer-circle"
               title="拍照或上传题目图片"
               aria-label="上传题目图片"
               disabled={streaming}
               onClick={() => imgInputRef.current?.click()}
             >
-              <ImagePlus size={20} />
+              <Plus size={19} />
             </button>
             <textarea
-              rows={2}
+              rows={1}
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onPaste={(e) => {
@@ -509,23 +528,58 @@ export function TutorChat({
               }}
               placeholder={
                 activeThread.mode === "step_by_step"
-                  ? "说说你的想法或粘贴题目截图（Ctrl + Enter 发送）…"
-                  : "输入题目或粘贴截图，直接获取规范解析（Ctrl + Enter 发送）…"
+                  ? "有问题，随时问…"
+                  : "输入题目或粘贴截图，直接给规范解析…"
               }
               disabled={streaming}
             />
             <button
               type="button"
-              className="btn-primary send-btn"
+              className="ios-composer-send"
+              aria-label="发送消息"
               disabled={streaming || (!input.trim() && !pendingImg)}
               onClick={() => void sendMessage()}
             >
-              {streaming ? <LoaderCircle size={17} className="spin" /> : <Send size={17} />}
-              发送
+              {streaming ? <LoaderCircle size={17} className="spin" /> : <ArrowUp size={18} />}
             </button>
           </div>
         </div>
       </section>
+
+      {showMobileDrawer && (
+        <div
+          className="chat-drawer-mask"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowMobileDrawer(false);
+          }}
+        >
+          <div className="chat-drawer-panel">
+            <div className="modal-head">
+              <h2>问答历史</h2>
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label="关闭历史列表"
+                onClick={() => setShowMobileDrawer(false)}
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <button
+              type="button"
+              className="btn-primary wide"
+              onClick={() => {
+                onCreateThread(activeThread.mode);
+                setShowMobileDrawer(false);
+              }}
+            >
+              <MessageSquarePlus size={16} />
+              开启新对话
+            </button>
+            {renderThreadList(true)}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

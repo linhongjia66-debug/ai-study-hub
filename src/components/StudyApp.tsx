@@ -27,8 +27,10 @@ import { MistakeBook } from "./MistakeBook";
 import { PracticeStudio } from "./PracticeStudio";
 import { ScanWorkspace } from "./ScanWorkspace";
 import { SettingsModal } from "./SettingsModal";
+import { SystemMenuSheet } from "./SystemMenuSheet";
 import { ThemeToggle } from "./ThemeToggle";
 import { TutorChat } from "./TutorChat";
+import { readStoredTheme } from "@/lib/theme";
 import {
   DEFAULT_SETTINGS,
   type AuthUser,
@@ -69,10 +71,20 @@ export function StudyApp() {
   const [peers, setPeers] = useState<BoundPeer[]>([]);
   const [storageDriver, setStorageDriver] = useState("local-file");
   const [showAuthModal, setShowAuthModal] = useState(false);
+  const [showSystemMenu, setShowSystemMenu] = useState(false);
+  const [scrolled, setScrolled] = useState(false);
   const [syncState, setSyncState] = useState<"local" | "syncing" | "synced">("local");
   const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
+    const onScroll = () => setScrolled(window.scrollY > 36);
+    onScroll();
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = readStoredTheme();
     let active = true;
     async function bootstrap() {
       const localWs = await loadWorkspace();
@@ -341,41 +353,32 @@ export function StudyApp() {
       </aside>
 
       <div className="main-col">
-        <header className="topbar">
+        <header className={`topbar ${scrolled || tab === "chat" ? "scrolled" : ""}`}>
           <div className="topbar-title-wrap">
-            <h1>{ALL_NAV_ITEMS.find((n) => n.id === tab)?.label}</h1>
+            <span className="topbar-nav-title">
+              {ALL_NAV_ITEMS.find((n) => n.id === tab)?.label}
+            </span>
           </div>
-          <div className="topbar-right row-actions">
+          <div className="topbar-right">
+            <div className="hide-xs">
+              <ThemeToggle />
+            </div>
             <button
               type="button"
-              className={`btn-secondary sm ${authUser ? "auth-ok-btn" : ""}`}
-              onClick={() => setShowAuthModal(true)}
+              className="ios-circle-btn"
+              title="账户、6 位邀请码与系统选单"
+              aria-label="打开账户与系统选单"
+              onClick={() => setShowSystemMenu(true)}
             >
-              <UserCircle2 size={15} />
-              <span className="hide-xs">
-                {authUser
-                  ? `${authUser.displayName}${syncState === "syncing" ? " · 同步中" : ""}`
-                  : "登录/绑老师"}
-              </span>
-              <span className="show-xs">{authUser ? authUser.displayName : "登录"}</span>
+              {authUser ? (
+                <span style={{ fontSize: 14, fontWeight: 700 }}>
+                  {authUser.displayName.slice(0, 1).toUpperCase()}
+                </span>
+              ) : (
+                <UserCircle2 size={19} />
+              )}
+              {(authUser || isLiveAi) && <span className="ios-circle-dot" aria-hidden="true" />}
             </button>
-
-            <Link href="/teacher" className="btn-secondary sm mobile-role-link">
-              <UserCheck size={15} />
-              教师端
-            </Link>
-
-            <button
-              type="button"
-              className={`ai-pill ${isLiveAi ? "live" : ""}`}
-              onClick={() => setShowSettings(true)}
-            >
-              <span className={`status-dot ${isLiveAi ? "live" : ""}`} />
-              <span className="ai-pill-model">
-                {isLiveAi ? `DeepSeek · ${data.settings.chatModel}` : "配置 Key"}
-              </span>
-            </button>
-            <ThemeToggle />
           </div>
         </header>
 
@@ -638,6 +641,22 @@ export function StudyApp() {
           ))}
         </nav>
       </div>
+
+      {showSystemMenu && (
+        <SystemMenuSheet
+          role="student"
+          user={authUser}
+          peers={peers}
+          storageDriver={storageDriver}
+          isLiveAi={isLiveAi}
+          modelName={data.settings.chatModel}
+          syncState={syncState}
+          onOpenAuth={() => setShowAuthModal(true)}
+          onOpenSettings={() => setShowSettings(true)}
+          onClose={() => setShowSystemMenu(false)}
+          onNotify={setToast}
+        />
+      )}
 
       {showAuthModal && (
         <AuthGateModal

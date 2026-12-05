@@ -11,10 +11,11 @@ export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
   viewportFit: "cover",
-  themeColor: "#000000",
+  themeColor: [
+    { media: "(prefers-color-scheme: dark)", color: "#000000" },
+    { media: "(prefers-color-scheme: light)", color: "#f2f2f7" },
+  ],
 };
-
-const THEME_INIT_SCRIPT = `(function(){try{var t=localStorage.getItem("study_hub_theme");document.documentElement.dataset.theme=(t==="light"?"light":"dark");}catch(e){}})();`;
 
 export default function RootLayout({
   children,
@@ -23,9 +24,6 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="zh-CN" data-theme="dark" suppressHydrationWarning>
-      <head>
-        <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
-      </head>
       <body>{children}</body>
     </html>
   );

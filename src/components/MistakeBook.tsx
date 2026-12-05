@@ -4,8 +4,10 @@ import { useMemo, useState } from "react";
 import {
   BookMarked,
   CheckCircle2,
+  Clock,
   Compass,
   Image as ImageIcon,
+  Layers,
   Plus,
   Search,
   Sparkles,
@@ -106,75 +108,96 @@ export function MistakeBook({
 
   return (
     <div className="stack-lg">
-      <div className="stat-row">
-        <div className="stat-tile">
-          <span>错题总数</span>
-          <strong>{counts.total}</strong>
+      <div className="ios-large-title-bar">
+        <div>
+          <h1 className="ios-large-title">错题本</h1>
         </div>
-        <div className="stat-tile warn">
-          <span>待复习</span>
-          <strong>{counts.unreviewed}</strong>
+        <button type="button" className="btn-ghost sm" onClick={() => setShowAdd(true)}>
+          <Plus size={16} />
+          补录错题
+        </button>
+      </div>
+
+      <div className="ios-reminders-grid">
+        <div className="ios-reminder-tile">
+          <div className="ios-reminder-top">
+            <span className="ios-reminder-icon blue">
+              <Layers size={16} />
+            </span>
+            <strong className="ios-reminder-num">{counts.total}</strong>
+          </div>
+          <span className="ios-reminder-label">错题总数</span>
         </div>
-        <div className="stat-tile info">
-          <span>巩固中</span>
-          <strong>{counts.practicing}</strong>
+        <div className="ios-reminder-tile">
+          <div className="ios-reminder-top">
+            <span className="ios-reminder-icon orange">
+              <Clock size={16} />
+            </span>
+            <strong className="ios-reminder-num">{counts.unreviewed}</strong>
+          </div>
+          <span className="ios-reminder-label">待复习</span>
         </div>
-        <div className="stat-tile ok">
-          <span>已独立攻克</span>
-          <strong>{counts.mastered}</strong>
+        <div className="ios-reminder-tile">
+          <div className="ios-reminder-top">
+            <span className="ios-reminder-icon indigo">
+              <Sparkles size={16} />
+            </span>
+            <strong className="ios-reminder-num">{counts.practicing}</strong>
+          </div>
+          <span className="ios-reminder-label">巩固中</span>
+        </div>
+        <div className="ios-reminder-tile">
+          <div className="ios-reminder-top">
+            <span className="ios-reminder-icon green">
+              <CheckCircle2 size={16} />
+            </span>
+            <strong className="ios-reminder-num">{counts.mastered}</strong>
+          </div>
+          <span className="ios-reminder-label">已攻克</span>
         </div>
       </div>
 
-      <section className="panel filter-panel">
-        <div className="filter-row">
-          <div className="chip-group">
-            {["全部", ...SUBJECTS].map((s) => (
-              <button
-                key={s}
-                type="button"
-                className={`chip ${subjectFilter === s ? "active" : ""}`}
-                onClick={() => setSubjectFilter(s)}
-              >
-                {s}
-              </button>
-            ))}
-          </div>
+      <section className="panel stack-sm">
+        <label className="ios-search-field">
+          <Search size={16} />
+          <input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="搜索知识点、题干或错因…"
+          />
+        </label>
 
-          <button type="button" className="btn-secondary sm" onClick={() => setShowAdd(true)}>
-            <Plus size={15} />
-            手动补录错题
-          </button>
+        <div className="ios-segmented">
+          {(
+            [
+              { id: "全部", label: "全部" },
+              { id: "unreviewed", label: "待复习" },
+              { id: "practicing", label: "巩固中" },
+              { id: "mastered", label: "已攻克" },
+            ] as const
+          ).map((st) => (
+            <button
+              key={st.id}
+              type="button"
+              className={statusFilter === st.id ? "active" : ""}
+              onClick={() => setStatusFilter(st.id)}
+            >
+              {st.label}
+            </button>
+          ))}
         </div>
 
-        <div className="filter-row">
-          <div className="chip-group">
-            {(
-              [
-                { id: "全部", label: "全部状态" },
-                { id: "unreviewed", label: "待复习" },
-                { id: "practicing", label: "巩固中" },
-                { id: "mastered", label: "已独立攻克" },
-              ] as const
-            ).map((st) => (
-              <button
-                key={st.id}
-                type="button"
-                className={`chip soft ${statusFilter === st.id ? "active" : ""}`}
-                onClick={() => setStatusFilter(st.id)}
-              >
-                {st.label}
-              </button>
-            ))}
-          </div>
-
-          <label className="search-input">
-            <Search size={15} />
-            <input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="搜知识点、题干、错因…"
-            />
-          </label>
+        <div className="ios-hscroll-chips">
+          {["全部", ...SUBJECTS].map((s) => (
+            <button
+              key={s}
+              type="button"
+              className={`chip soft ${subjectFilter === s ? "active" : ""}`}
+              onClick={() => setSubjectFilter(s)}
+            >
+              {s}
+            </button>
+          ))}
         </div>
       </section>
 
@@ -189,25 +212,16 @@ export function MistakeBook({
           {filtered.map((m) => (
             <article key={m.id} className="panel mistake-card">
               <div className="mistake-head">
-                <div className="tag-group">
-                  <span className="badge brand">{m.subject}</span>
-                  <span className="badge">{m.topic}</span>
-                  <span className="badge warn">{m.errorType}</span>
-                  <span
-                    className={`badge ${
-                      m.status === "mastered"
-                        ? "ok"
-                        : m.status === "practicing"
-                          ? "info"
-                          : "neutral"
-                    }`}
-                  >
-                    {STATUS_LABEL[m.status]}
+                <div className="mistake-topic-line">
+                  <span className={`mistake-status-dot ${m.status}`} aria-hidden="true" />
+                  <span>
+                    {m.subject} · {m.topic}
                   </span>
-                  {m.teacherReviewed && <span className="badge ok">教师已复核</span>}
+                  <span className="badge warn">{m.errorType}</span>
+                  {m.teacherReviewed && <span className="badge ok">已复核</span>}
                 </div>
                 <span className="meta-muted">
-                  {m.sourceLabel} · 练过 {m.practiceCount} 次（独立对 {m.correctCount} 次）
+                  {STATUS_LABEL[m.status]} · 对 {m.correctCount}/{m.practiceCount} 次
                 </span>
               </div>
 
@@ -323,6 +337,7 @@ export function MistakeBook({
           }}
         >
           <form className="modal-card" onSubmit={submitManual}>
+            <div className="ios-sheet-handle" aria-hidden="true" />
             <div className="modal-head">
               <h2>手动补录错题</h2>
               <button

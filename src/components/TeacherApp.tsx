@@ -34,7 +34,9 @@ import { AuthGateModal } from "./AuthGateModal";
 import { MathMarkdown } from "./MathMarkdown";
 import { OverviewReport } from "./OverviewReport";
 import { SettingsModal } from "./SettingsModal";
+import { SystemMenuSheet } from "./SystemMenuSheet";
 import { ThemeToggle } from "./ThemeToggle";
+import { readStoredTheme } from "@/lib/theme";
 import {
   DEFAULT_SETTINGS,
   DIFFICULTIES,
@@ -75,7 +77,16 @@ export function TeacherApp() {
   const [storageDriver, setStorageDriver] = useState("local-file");
   const [guestDemoMode, setGuestDemoMode] = useState(false);
   const [showAuthModal, setShowAuthModal] = useState(false);
+  const [showSystemMenu, setShowSystemMenu] = useState(false);
+  const [scrolled, setScrolled] = useState(false);
   const [syncingStudent, setSyncingStudent] = useState(false);
+
+  useEffect(() => {
+    const onScroll = () => setScrolled(window.scrollY > 36);
+    onScroll();
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, []);
 
   // 错题复核状态
   const [reviewFilter, setReviewFilter] = useState<"all" | "pending" | "reviewed">("all");
@@ -127,6 +138,7 @@ export function TeacherApp() {
   }
 
   useEffect(() => {
+    document.documentElement.dataset.theme = readStoredTheme();
     let active = true;
     async function bootstrap() {
       const localWs = await loadWorkspace();
@@ -476,95 +488,78 @@ export function TeacherApp() {
       </aside>
 
       <div className="main-col">
-        <header className="topbar">
+        <header className={`topbar ${scrolled ? "scrolled" : ""}`}>
           <div className="topbar-title-wrap">
-            <h1>{TEACHER_NAV.find((n) => n.id === tab)?.label}</h1>
+            <span className="topbar-nav-title">
+              {TEACHER_NAV.find((n) => n.id === tab)?.label}
+            </span>
           </div>
-          <div className="topbar-right row-actions">
-            {teacherUser ? (
-              <>
-                {boundStudents.length > 0 && (
-                  <label className="student-switcher">
-                    <Users size={15} />
-                    <select
-                      aria-label="切换查看学生"
-                      value={selectedStudentId}
-                      onChange={(e) => {
-                        const nextId = e.target.value;
-                        setSelectedStudentId(nextId);
-                        void fetchBoundStudentWorkspace(nextId, data.settings);
-                      }}
-                    >
-                      {boundStudents.map((s) => (
-                        <option key={s.id} value={s.id}>
-                          {s.displayName}（错题 {s.mistakeCount ?? 0}）
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                )}
-
-                <button
-                  type="button"
-                  className="btn-secondary sm"
-                  onClick={() => void handleRefreshStudentListAndData()}
-                  disabled={syncingStudent}
+          <div className="topbar-right">
+            {teacherUser && boundStudents.length > 0 && (
+              <label className="student-switcher">
+                <Users size={14} />
+                <select
+                  aria-label="切换查看学生"
+                  value={selectedStudentId}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    setSelectedStudentId(nextId);
+                    void fetchBoundStudentWorkspace(nextId, data.settings);
+                  }}
                 >
-                  <RefreshCw size={15} className={syncingStudent ? "spin" : ""} />
-                  <span className="hide-xs">同步学生数据</span>
-                </button>
-
-                <button
-                  type="button"
-                  className="btn-secondary sm auth-ok-btn"
-                  onClick={() => setShowAuthModal(true)}
-                >
-                  <Link2 size={15} />
-                  <span className="hide-xs">邀请码 {teacherUser.inviteCode}</span>
-                  <span className="show-xs">绑定</span>
-                </button>
-              </>
-            ) : (
-              <>
-                <button
-                  type="button"
-                  className="btn-primary sm"
-                  onClick={() => setShowAuthModal(true)}
-                >
-                  <ShieldCheck size={15} />
-                  教师登录
-                </button>
-                <button
-                  type="button"
-                  className="btn-secondary sm"
-                  onClick={() => studentImportRef.current?.click()}
-                >
-                  <Upload size={15} />
-                  <span className="hide-xs">导入 JSON</span>
-                </button>
-              </>
+                  {boundStudents.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.displayName}（{s.mistakeCount ?? 0}）
+                    </option>
+                  ))}
+                </select>
+              </label>
             )}
 
-            <Link href="/" className="btn-secondary sm mobile-role-link">
-              <ArrowLeft size={15} />
-              学生端
-            </Link>
+            {teacherUser && (
+              <button
+                type="button"
+                className="ios-circle-btn"
+                title="同步学生数据"
+                aria-label="同步学生数据"
+                onClick={() => void handleRefreshStudentListAndData()}
+                disabled={syncingStudent}
+              >
+                <RefreshCw size={16} className={syncingStudent ? "spin" : ""} />
+              </button>
+            )}
+
+            <div className="hide-xs">
+              <ThemeToggle />
+            </div>
 
             <button
               type="button"
-              className={`ai-pill ${isLiveAi ? "live" : ""}`}
-              onClick={() => setShowSettings(true)}
+              className="ios-circle-btn"
+              title="教师账号、邀请码与系统选单"
+              aria-label="打开账户与系统选单"
+              onClick={() => setShowSystemMenu(true)}
             >
-              <span className={`status-dot ${isLiveAi ? "live" : ""}`} />
-              <span className="ai-pill-model">
-                {isLiveAi ? `DeepSeek · ${data.settings.chatModel}` : "配置 Key"}
-              </span>
+              {teacherUser ? (
+                <span style={{ fontSize: 14, fontWeight: 700 }}>
+                  {teacherUser.displayName.slice(0, 1).toUpperCase()}
+                </span>
+              ) : (
+                <ShieldCheck size={18} />
+              )}
+              {(teacherUser || isLiveAi) && <span className="ios-circle-dot" aria-hidden="true" />}
             </button>
-            <ThemeToggle />
           </div>
         </header>
 
         <main className="main-content">
+          <div className="ios-large-title-bar" style={{ marginBottom: 14 }}>
+            <div>
+              <h1 className="ios-large-title">
+                {TEACHER_NAV.find((n) => n.id === tab)?.label}
+              </h1>
+            </div>
+          </div>
           {teacherUser && boundStudents.length === 0 ? (
             <section className="panel empty-box">
               <Users size={34} />
@@ -791,7 +786,7 @@ export function TeacherApp() {
                           派发后的题目会带有「老师派发」徽章，立即出现在学生端的「AI 精准出题」列表顶部。
                         </p>
                       </div>
-                      <div className="segmented">
+                      <div className="ios-segmented auto">
                         <button
                           type="button"
                           className={assignMode === "ai" ? "active" : ""}
@@ -1034,6 +1029,21 @@ export function TeacherApp() {
           ))}
         </nav>
       </div>
+
+      {showSystemMenu && (
+        <SystemMenuSheet
+          role="teacher"
+          user={teacherUser}
+          peers={boundStudents}
+          storageDriver={storageDriver}
+          isLiveAi={isLiveAi}
+          modelName={data.settings.chatModel}
+          onOpenAuth={() => setShowAuthModal(true)}
+          onOpenSettings={() => setShowSettings(true)}
+          onClose={() => setShowSystemMenu(false)}
+          onNotify={setToast}
+        />
+      )}
 
       {showAuthModal && (
         <AuthGateModal

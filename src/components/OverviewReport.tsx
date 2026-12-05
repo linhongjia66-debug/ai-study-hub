@@ -1,7 +1,17 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { Check, ClipboardCopy, Flame, PieChart, ShieldCheck } from "lucide-react";
+import {
+  Check,
+  CheckCircle2,
+  ClipboardCopy,
+  Clock,
+  Flame,
+  Layers,
+  PieChart,
+  ShieldCheck,
+  Sparkles,
+} from "lucide-react";
 import { normalizeErrorType } from "@/lib/ai-prompts";
 import { ERROR_TYPES, SUBJECTS, type GeneratedQuestion, type MistakeItem } from "@/types/study";
 
@@ -114,37 +124,52 @@ export function OverviewReport({
 
   return (
     <div className="stack-lg">
-      <section className="panel hero-strip">
-        <div>
-          <h2>老师 / 家长学情概览</h2>
-          <p>
-            自动汇总学生拍照上传的错题分布、主要错因与变式练习记录，全部基于真实做题证据，不虚构掌握率。
-          </p>
-        </div>
-        <button type="button" className="btn-primary" onClick={copySummary}>
-          {copied ? <Check size={16} /> : <ClipboardCopy size={16} />}
+      <div className="section-head">
+        <span className="meta-muted">基于真实错题与变式练习记录汇总</span>
+        <button type="button" className="btn-primary sm" onClick={copySummary}>
+          {copied ? <Check size={15} /> : <ClipboardCopy size={15} />}
           {copied ? "已复制简报" : "一键复制学情简报"}
         </button>
-      </section>
+      </div>
 
-      <div className="stat-row">
-        <div className="stat-tile">
-          <span>累计错题</span>
-          <strong>{stats.total}</strong>
+      <div className="ios-reminders-grid">
+        <div className="ios-reminder-tile">
+          <div className="ios-reminder-top">
+            <span className="ios-reminder-icon blue">
+              <Layers size={16} />
+            </span>
+            <strong className="ios-reminder-num">{stats.total}</strong>
+          </div>
+          <span className="ios-reminder-label">累计错题</span>
         </div>
-        <div className="stat-tile warn">
-          <span>待复习 / 巩固中</span>
-          <strong>{stats.unreviewed + stats.practicing}</strong>
+        <div className="ios-reminder-tile">
+          <div className="ios-reminder-top">
+            <span className="ios-reminder-icon orange">
+              <Clock size={16} />
+            </span>
+            <strong className="ios-reminder-num">{stats.unreviewed + stats.practicing}</strong>
+          </div>
+          <span className="ios-reminder-label">待复习 / 巩固中</span>
         </div>
-        <div className="stat-tile ok">
-          <span>已独立攻克</span>
-          <strong>{stats.mastered}</strong>
+        <div className="ios-reminder-tile">
+          <div className="ios-reminder-top">
+            <span className="ios-reminder-icon green">
+              <CheckCircle2 size={16} />
+            </span>
+            <strong className="ios-reminder-num">{stats.mastered}</strong>
+          </div>
+          <span className="ios-reminder-label">已独立攻克</span>
         </div>
-        <div className="stat-tile info">
-          <span>变式题已批改</span>
-          <strong>
-            {stats.correctPractices}/{stats.gradedCount}
-          </strong>
+        <div className="ios-reminder-tile">
+          <div className="ios-reminder-top">
+            <span className="ios-reminder-icon indigo">
+              <Sparkles size={16} />
+            </span>
+            <strong className="ios-reminder-num">
+              {stats.correctPractices}/{stats.gradedCount}
+            </strong>
+          </div>
+          <span className="ios-reminder-label">变式题已批改</span>
         </div>
       </div>
 

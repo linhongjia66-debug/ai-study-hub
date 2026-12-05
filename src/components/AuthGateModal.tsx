@@ -171,25 +171,26 @@ export function AuthGateModal({
       }}
     >
       <div className="modal-card">
+        <div className="ios-sheet-handle" aria-hidden="true" />
         <div className="modal-head">
           <div>
             <h2>{user ? `${roleLabel}账号与师生绑定` : `${roleLabel}端登录 / 注册`}</h2>
             <p className="meta-muted">
               {storageDriver === "postgres"
                 ? "云端 Postgres 同步模式（跨设备实时可见）"
-                : "本地服务端同步模式（同服务下学生端与教师端实时互通）"}
+                : "服务端同步模式（同服务下学生端与教师端实时互通）"}
             </p>
           </div>
           {onClose && (
             <button type="button" className="icon-btn" aria-label="关闭" onClick={onClose}>
-              <X size={20} />
+              <X size={18} />
             </button>
           )}
         </div>
 
         {!user ? (
           <form className="stack-md" onSubmit={handleAuthSubmit}>
-            <div className="segmented">
+            <div className="ios-segmented">
               <button
                 type="button"
                 className={authTab === "login" ? "active" : ""}
@@ -260,13 +261,18 @@ export function AuthGateModal({
           </form>
         ) : (
           <div className="stack-md">
-            <div className="invite-card">
-              <div>
-                <span className="meta-muted">
-                  当前登录：{user.displayName}（@{user.username} · {roleLabel}）
-                </span>
-                <div className="invite-code-row">
-                  <strong>我的邀请码：{user.inviteCode}</strong>
+            <div className="ios-group">
+              <div className="ios-row">
+                <div className="ios-row-main">
+                  <span className="ios-row-sub">
+                    当前登录：{user.displayName}（@{user.username} · {roleLabel}）
+                  </span>
+                  <span className="invite-hero-code">{user.inviteCode}</span>
+                  <span className="ios-row-sub">
+                    把此 6 位邀请码发给{peerLabel}，对方输入后即可实时互通
+                  </span>
+                </div>
+                <div className="row-actions">
                   <button
                     type="button"
                     className="btn-secondary sm"
@@ -277,16 +283,14 @@ export function AuthGateModal({
                   </button>
                   <button
                     type="button"
-                    className="btn-ghost sm"
+                    className="icon-btn tiny"
                     title="重置邀请码"
+                    aria-label="重置邀请码"
                     onClick={() => void handleRefreshCode()}
                   >
                     <RefreshCw size={14} />
                   </button>
                 </div>
-                <small className="meta-muted">
-                  把此邀请码发给{peerLabel}，对方在工作台输入后即可建立实时联动绑定。
-                </small>
               </div>
             </div>
 
@@ -313,21 +317,23 @@ export function AuthGateModal({
             {authError && <div className="alert error">{authError}</div>}
 
             <div className="stack-sm">
-              <strong style={{ fontSize: 14 }}>
-                <Link2 size={14} style={{ display: "inline", marginRight: 5 }} />
+              <div className="ios-section-header" style={{ marginBottom: 0, paddingLeft: 4 }}>
+                <Link2 size={13} style={{ display: "inline", marginRight: 5 }} />
                 已绑定的{peerLabel}（{peers.length}）
-              </strong>
+              </div>
               {peers.length === 0 ? (
-                <p className="meta-muted">
-                  暂未绑定任何{peerLabel}。让{peerLabel}登录后把邀请码发给你即可快速绑定。
-                </p>
+                <div className="ios-group-padded">
+                  <p className="meta-muted">
+                    暂未绑定任何{peerLabel}。让{peerLabel}登录后把 6 位邀请码发给你即可快速绑定。
+                  </p>
+                </div>
               ) : (
-                <div className="peer-list">
+                <div className="ios-group">
                   {peers.map((p) => (
-                    <div key={p.id} className="peer-item">
-                      <div>
-                        <strong>{p.displayName}</strong>
-                        <span className="meta-muted">
+                    <div key={p.id} className="ios-row">
+                      <div className="ios-row-main">
+                        <span className="ios-row-title">{p.displayName}</span>
+                        <span className="ios-row-sub">
                           @{p.username}
                           {typeof p.mistakeCount === "number"
                             ? ` · 错题 ${p.mistakeCount} 道（待复核 ${p.pendingReviewCount ?? 0}）`

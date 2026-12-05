@@ -14,6 +14,15 @@ const reqSchema = z.object({
   imageDataUrl: z.string().min(30),
   subjectHint: z.string().optional(),
   extraNote: z.string().max(400).optional(),
+  scanScope: z.enum(["wrong_only", "cropped_focus", "all"]).default("wrong_only"),
+  penConvention: z
+    .enum([
+      "black_answer_red_correction",
+      "blue_answer_red_correction",
+      "no_color_distinction",
+    ])
+    .default("black_answer_red_correction"),
+  regionId: z.string().optional(),
 });
 
 const rawItemSchema = z.object({
@@ -21,6 +30,7 @@ const rawItemSchema = z.object({
   topic: z.string().optional(),
   stem: z.string().min(1),
   studentAnswer: z.string().optional(),
+  correctionNote: z.string().optional(),
   correctAnswer: z.string().optional(),
   analysis: z.string().optional(),
   errorType: z.unknown().optional(),
@@ -35,20 +45,31 @@ export async function POST(req: Request) {
 
     // 未配置 Key 时走内置脱敏演示识别结果
     if (!config.apiKey) {
+      const demoPool = body.regionId
+        ? DEMO_SCAN_CANDIDATES.filter((c) => c.regionId === body.regionId)
+        : DEMO_SCAN_CANDIDATES;
+      const pickedDemo = demoPool.length > 0 ? demoPool : [DEMO_SCAN_CANDIDATES[0]];
       return NextResponse.json({
         demo: true,
         model: "demo-vision",
-        notice: "当前未配置 DeepSeek API Key，已返回示例识卷结果供体验；配置 Key 后将真实识别你的作业照片。",
-        items: DEMO_SCAN_CANDIDATES.map((item, idx) => ({
+        skippedCorrectCount: 0,
+        notice:
+          "当前未配置 DeepSeek API Key，已返回示例识卷结果供体验；配置 Key 后将真实识别你的作业照片。",
+        items: pickedDemo.map((item, idx) => ({
           ...item,
+          regionId: body.regionId || item.regionId,
           tempId: `demo-scan-${Date.now()}-${idx}`,
         })),
       });
     }
 
     const userText = [
-      "请识别这张作业/试卷照片中的题目（重点提取错题或学生作答有误/未完成的题），并按 JSON 格式输出。",
-      body.extraNote ? `学生补充说明：${body.extraNote}` : "",
+      body.scanScope === "cropped_focus"
+        ? "请精准识读并解答这张学生框选出的单题图片（只解画面内的目标题目），返回 JSON。"
+        : body.scanScope === "wrong_only"
+          ? "请识别这张作业/试卷照片中的错题、订正题或未完成题（跳过已打勾做对的题），按 JSON 格式输出。"
+          : "请识别这张作业/试卷照片中的所有完整题目，按 JSON 格式输出。",
+      body.extraNote ? `用户筛选/补充要求（务必严格遵守）：${body.extraNote}` : "",
     ]
       .filter(Boolean)
       .join("\n");
@@ -58,7 +79,15 @@ export async function POST(req: Request) {
       {
         model: config.visionModel,
         messages: [
-          { role: "system", content: buildScanSystemPrompt(body.subjectHint) },
+          {
+            role: "system",
+            content: buildScanSystemPrompt(
+              body.subjectHint,
+              body.scanScope,
+              body.penConvention,
+              body.extraNote
+            ),
+          },
           {
             role: "user",
             content: [
@@ -83,39 +112,57 @@ export async function POST(req: Request) {
     const parsed = extractJsonPayload<{ items?: unknown[] } | unknown[]>(content);
     const list = Array.isArray(parsed) ? parsed : parsed?.items;
     if (!Array.isArray(list) || list.length === 0) {
-      throw new Error("未在照片中识别到清晰的题目，请尽量正拍、对焦后重试。");
+      throw new Error("未在照片中识别到符合条件的题目，可以尝试框选单题或调整识别范围。");
     }
 
-    const items: ScannedCandidate[] = list
-      .map((raw, idx) => {
+    const mapped: ScannedCandidate[] = list
+      .map((raw, idx): ScannedCandidate | null => {
         const res = rawItemSchema.safeParse(raw);
         if (!res.success) return null;
         const d = res.data;
+        const subject = normalizeSubject(
+          d.subject,
+          normalizeSubject(body.subjectHint, "物理")
+        );
         const isWrong = d.isWrong ?? true;
         return {
           tempId: `scan-${Date.now()}-${idx}`,
-          selected: isWrong,
-          subject: normalizeSubject(d.subject, normalizeSubject(body.subjectHint, "物理")),
+          regionId: body.regionId,
+          selected: body.scanScope === "cropped_focus" ? true : isWrong,
+          subject,
           topic: (d.topic || "待补充知识点").trim(),
           stem: d.stem.trim(),
-          studentAnswer: (d.studentAnswer || "未识别到手写答案").trim(),
+          studentAnswer: (d.studentAnswer || "未作答 / 未识别到手写").trim(),
+          correctionNote: (d.correctionNote || "").trim() || undefined,
           correctAnswer: (d.correctAnswer || "待核对").trim(),
           analysis: (d.analysis || "请使用 DeepSeek 问答进一步展开解析。").trim(),
-          errorType: normalizeErrorType(d.errorType),
+          errorType: normalizeErrorType(d.errorType, subject),
           errorReason: (d.errorReason || "待复核具体错因").trim(),
           isWrong,
         };
       })
       .filter((x): x is ScannedCandidate => x !== null);
 
-    if (items.length === 0) {
-      throw new Error("题目结构解析失败，请重新拍照或缩小单次拍摄范围。");
+    if (mapped.length === 0) {
+      throw new Error("题目结构解析失败，请重新拍照或手动框选单道题。");
+    }
+
+    let finalItems = mapped;
+    let skippedCorrectCount = 0;
+
+    if (body.scanScope === "wrong_only") {
+      const wrongOnes = mapped.filter((x) => x.isWrong);
+      if (wrongOnes.length > 0 && wrongOnes.length < mapped.length) {
+        skippedCorrectCount = mapped.length - wrongOnes.length;
+        finalItems = wrongOnes;
+      }
     }
 
     return NextResponse.json({
       demo: false,
       model: config.visionModel,
-      items,
+      skippedCorrectCount,
+      items: finalItems,
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : "识卷失败，请重试";

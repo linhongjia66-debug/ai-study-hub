@@ -1,3 +1,5 @@
+import type { NormalizedBox } from "@/types/study";
+
 export async function compressImageFile(
   file: File,
   maxDimension = 1600,
@@ -10,12 +12,7 @@ export async function compressImageFile(
     reader.readAsDataURL(file);
   });
 
-  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-    const el = new Image();
-    el.onload = () => resolve(el);
-    el.onerror = () => reject(new Error("无法解码图片格式"));
-    el.src = rawUrl;
-  });
+  const img = await loadHtmlImage(rawUrl);
 
   let { width, height } = img;
   if (width > maxDimension || height > maxDimension) {
@@ -45,6 +42,94 @@ export async function compressImageFile(
     dataUrl,
     width,
     height,
+    sizeKb: Math.round((dataUrl.length * 3) / 4 / 1024),
+  };
+}
+
+function loadHtmlImage(dataUrl: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error("无法解码图片格式"));
+    el.src = dataUrl;
+  });
+}
+
+function clamp01(v: number): number {
+  return Math.max(0, Math.min(1, v));
+}
+
+/**
+ * 按归一化坐标从原图中高清晰度裁出单道题目的局部图（用于单题秒解与错题留痕）
+ */
+export async function cropImageDataUrl(
+  sourceDataUrl: string,
+  box: NormalizedBox,
+  maxDimension = 1400,
+  quality = 0.86
+): Promise<string> {
+  const img = await loadHtmlImage(sourceDataUrl);
+  const nx = clamp01(box.x);
+  const ny = clamp01(box.y);
+  const nw = Math.max(0.02, Math.min(1 - nx, box.width));
+  const nh = Math.max(0.02, Math.min(1 - ny, box.height));
+
+  const sx = Math.floor(nx * img.width);
+  const sy = Math.floor(ny * img.height);
+  const sw = Math.max(16, Math.floor(nw * img.width));
+  const sh = Math.max(16, Math.floor(nh * img.height));
+
+  let dw = sw;
+  let dh = sh;
+  if (dw > maxDimension || dh > maxDimension) {
+    const ratio = Math.min(maxDimension / dw, maxDimension / dh);
+    dw = Math.round(dw * ratio);
+    dh = Math.round(dh * ratio);
+  }
+
+  const canvas = document.createElement("canvas");
+  canvas.width = dw;
+  canvas.height = dh;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return sourceDataUrl;
+
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, dw, dh);
+  ctx.drawImage(img, sx, sy, sw, sh, 0, 0, dw, dh);
+  return canvas.toDataURL("image/jpeg", quality);
+}
+
+/**
+ * 旋转拍摄歪斜的作业或试卷图片
+ */
+export async function rotateImageDataUrl(
+  sourceDataUrl: string,
+  degrees: 90 | -90 = 90
+): Promise<{ dataUrl: string; width: number; height: number; sizeKb: number }> {
+  const img = await loadHtmlImage(sourceDataUrl);
+  const canvas = document.createElement("canvas");
+  canvas.width = img.height;
+  canvas.height = img.width;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) {
+    return {
+      dataUrl: sourceDataUrl,
+      width: img.width,
+      height: img.height,
+      sizeKb: Math.round((sourceDataUrl.length * 3) / 4 / 1024),
+    };
+  }
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.translate(canvas.width / 2, canvas.height / 2);
+  ctx.rotate((degrees * Math.PI) / 180);
+  ctx.drawImage(img, -img.width / 2, -img.height / 2);
+
+  const dataUrl = canvas.toDataURL("image/jpeg", 0.86);
+  return {
+    dataUrl,
+    width: canvas.width,
+    height: canvas.height,
     sizeKb: Math.round((dataUrl.length * 3) / 4 / 1024),
   };
 }

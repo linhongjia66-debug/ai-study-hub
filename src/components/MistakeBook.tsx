@@ -15,7 +15,7 @@ import {
 } from "lucide-react";
 import { MathMarkdown } from "./MathMarkdown";
 import {
-  ERROR_TYPES,
+  getOrderedErrorTypes,
   STATUS_LABEL,
   SUBJECTS,
   type ErrorType,
@@ -50,7 +50,7 @@ export function MistakeBook({
   const [mTopic, setMTopic] = useState("");
   const [mStem, setMStem] = useState("");
   const [mStudentAns, setMStudentAns] = useState("");
-  const [mErrorType, setMErrorType] = useState<ErrorType>("概念误解");
+  const [mErrorType, setMErrorType] = useState<ErrorType>("概念原理误解");
   const [mReason, setMReason] = useState("");
 
   const filtered = useMemo(() => {
@@ -182,7 +182,7 @@ export function MistakeBook({
         <div className="panel empty-box">
           <BookMarked size={28} />
           <h3>没有符合条件的错题</h3>
-          <p>去「拍照识卷」上传作业自动提取，或切换筛选条件查看。</p>
+          <p>去「拍题搜题」收录真正不会的题目，或切换筛选条件查看。</p>
         </div>
       ) : (
         <div className="stack-md">
@@ -220,6 +220,13 @@ export function MistakeBook({
                 <MathMarkdown content={m.errorReason} className="inline-md" />
               </div>
 
+              {m.correctionNote && (
+                <div className="correction-note-strip">
+                  <strong>红/蓝笔订正痕迹：</strong>
+                  <MathMarkdown content={m.correctionNote} className="inline-md" />
+                </div>
+              )}
+
               {m.teacherNote && (
                 <div className="teacher-note-strip">
                   <strong>老师批注：</strong>
@@ -228,10 +235,10 @@ export function MistakeBook({
               )}
 
               <details className="mistake-details">
-                <summary>查看学生原答、参考解析{m.sourceImageDataUrl ? "与拍照原图" : ""}</summary>
+                <summary>查看黑笔原答、参考解析{m.sourceImageDataUrl ? "与原图留痕" : ""}</summary>
                 <div className="details-body">
                   <div>
-                    <span className="detail-label">学生原答</span>
+                    <span className="detail-label">学生黑笔原答</span>
                     <MathMarkdown content={m.studentAnswer} />
                   </div>
                   <div>
@@ -245,7 +252,7 @@ export function MistakeBook({
                   {m.sourceImageDataUrl && (
                     <div>
                       <span className="detail-label">
-                        <ImageIcon size={14} /> 原始拍照
+                        <ImageIcon size={14} /> 题目原图留痕
                       </span>
                       <img src={m.sourceImageDataUrl} alt="错题原图" className="mistake-thumb" />
                     </div>
@@ -330,7 +337,14 @@ export function MistakeBook({
             <div className="grid-2">
               <label className="field">
                 <span>学科</span>
-                <select value={mSubject} onChange={(e) => setMSubject(e.target.value as Subject)}>
+                <select
+                  value={mSubject}
+                  onChange={(e) => {
+                    const nextSubj = e.target.value as Subject;
+                    setMSubject(nextSubj);
+                    setMErrorType(getOrderedErrorTypes(nextSubj)[0]);
+                  }}
+                >
                   {SUBJECTS.map((s) => (
                     <option key={s} value={s}>
                       {s}
@@ -344,7 +358,7 @@ export function MistakeBook({
                   value={mErrorType}
                   onChange={(e) => setMErrorType(e.target.value as ErrorType)}
                 >
-                  {ERROR_TYPES.map((t) => (
+                  {getOrderedErrorTypes(mSubject).map((t) => (
                     <option key={t} value={t}>
                       {t}
                     </option>

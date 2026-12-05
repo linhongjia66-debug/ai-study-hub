@@ -1,0 +1,69 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  evalMathExpr,
+  parseRichSegments,
+  renderMathMarkdown,
+  sanitizeSvgMarkup,
+} from "../src/lib/math-markdown.ts";
+
+test("renderMathMarkdown renders \\[...\\], \\(...\\), $$...$$, $...$, and Markdown tables", () => {
+  const input = [
+    "所以：",
+    "\\[",
+    "\\text{big} \\rightarrow \\text{biggest}",
+    "\\]",
+    "行内写法 \\(v_0 = -4\\,\\text{m/s}\\) 以及 $a \\le 1$。",
+    "",
+    "| 项目 | 原答 | 订正 |",
+    "| --- | --- | --- |",
+    "| 形容词 | big | biggest |",
+  ].join("\n");
+
+  const html = renderMathMarkdown(input);
+  assert.ok(html.includes('class="katex"'));
+  assert.ok(!html.includes("\\["));
+  assert.ok(!html.includes("\\]"));
+  assert.ok(!html.includes("\\("));
+  assert.ok(!html.includes("\\)"));
+  assert.ok(html.includes('<table class="md-table">'));
+  assert.ok(html.includes("<th>原答</th>"));
+});
+
+test("sanitizeSvgMarkup strips dangerous scripts and event attributes", () => {
+  const dirty =
+    '<div><svg viewBox="0 0 100 100" onload="alert(1)"><script>evil()</script><circle cx="50" cy="50" r="20" onclick="hack()" /></svg></div>';
+  const clean = sanitizeSvgMarkup(dirty);
+  assert.ok(clean.startsWith("<svg"));
+  assert.ok(!clean.includes("<script"));
+  assert.ok(!clean.includes("onload"));
+  assert.ok(!clean.includes("onclick"));
+});
+
+test("parseRichSegments separates plot and svg blocks from markdown", () => {
+  const md = [
+    "先看图：",
+    "```plot",
+    '{"title":"测试图像","xRange":[0,4],"yRange":[-2,6],"series":[{"points":[[0,-2],[2,0],[4,4]],"fillToZero":true}]}',
+    "```",
+    "再看受力图：",
+    "```svg",
+    '<svg viewBox="0 0 200 100"><rect x="10" y="10" width="50" height="30" /></svg>',
+    "```",
+    "结论：$x=2$。",
+  ].join("\n");
+
+  const segs = parseRichSegments(md);
+  assert.equal(segs.length, 5);
+  assert.equal(segs[0].type, "markdown");
+  assert.equal(segs[1].type, "plot");
+  assert.equal(segs[2].type, "markdown");
+  assert.equal(segs[3].type, "svg");
+  assert.equal(segs[4].type, "markdown");
+});
+
+test("evalMathExpr evaluates quadratic and trigonometric formulas safely", () => {
+  assert.equal(evalMathExpr("x^2 - 2x + 3", 3), 6);
+  assert.ok(Math.abs((evalMathExpr("sin(pi/2) + 1", 0) ?? 0) - 2) < 1e-9);
+  assert.equal(evalMathExpr("alert(1)", 1), null);
+});

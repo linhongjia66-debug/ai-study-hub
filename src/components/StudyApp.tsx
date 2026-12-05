@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   ArrowUpRight,
@@ -8,10 +8,12 @@ import {
   Camera,
   Check,
   GraduationCap,
+  Link2,
   MessageCircle,
   Settings,
   Sparkles,
   UserCheck,
+  UserCircle2,
 } from "lucide-react";
 import {
   exportWorkspaceJson,
@@ -20,13 +22,17 @@ import {
   resetWorkspace,
   saveWorkspace,
 } from "@/lib/storage";
+import { AuthGateModal } from "./AuthGateModal";
 import { MistakeBook } from "./MistakeBook";
 import { PracticeStudio } from "./PracticeStudio";
 import { ScanWorkspace } from "./ScanWorkspace";
 import { SettingsModal } from "./SettingsModal";
+import { ThemeToggle } from "./ThemeToggle";
 import { TutorChat } from "./TutorChat";
 import {
   DEFAULT_SETTINGS,
+  type AuthUser,
+  type BoundPeer,
   type ChatThread,
   type GeneratedQuestion,
   type MainTab,
@@ -37,12 +43,17 @@ import {
   type TutorMode,
 } from "@/types/study";
 
-const NAV_ITEMS: { id: MainTab; label: string; shortLabel: string; icon: typeof Camera }[] = [
-  { id: "scan", label: "拍照识卷", shortLabel: "识卷", icon: Camera },
+const MODULE_ONE_ITEMS: { id: MainTab; label: string; shortLabel: string; icon: typeof Camera }[] = [
+  { id: "scan", label: "拍题搜题", shortLabel: "搜题", icon: Camera },
+];
+
+const MODULE_TWO_ITEMS: { id: MainTab; label: string; shortLabel: string; icon: typeof Camera }[] = [
   { id: "mistakes", label: "自动错题本", shortLabel: "错题本", icon: BookMarked },
   { id: "practice", label: "AI 精准出题", shortLabel: "AI出题", icon: Sparkles },
   { id: "chat", label: "DeepSeek 问答", shortLabel: "问答", icon: MessageCircle },
 ];
+
+const ALL_NAV_ITEMS = [...MODULE_ONE_ITEMS, ...MODULE_TWO_ITEMS];
 
 export function StudyApp() {
   const [data, setData] = useState<StudyWorkspaceData | null>(null);
@@ -53,23 +64,68 @@ export function StudyApp() {
   const [hasServerKey, setHasServerKey] = useState(false);
   const [toast, setToast] = useState("");
 
+  // 学生端账号认证与师生绑定态
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [peers, setPeers] = useState<BoundPeer[]>([]);
+  const [storageDriver, setStorageDriver] = useState("local-file");
+  const [showAuthModal, setShowAuthModal] = useState(false);
+  const [syncState, setSyncState] = useState<"local" | "syncing" | "synced">("local");
+  const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   useEffect(() => {
     let active = true;
-    loadWorkspace().then((ws) => {
+    async function bootstrap() {
+      const localWs = await loadWorkspace();
       if (!active) return;
-      setData(ws);
-      setActiveThreadId(ws.threads[0]?.id || "");
-    });
+
+      try {
+        const meRes = await fetch("/api/auth/me");
+        const meJson = (await meRes.json()) as {
+          user?: AuthUser | null;
+          peers?: BoundPeer[];
+          storageDriver?: string;
+        };
+        if (active && meJson.storageDriver) setStorageDriver(meJson.storageDriver);
+        if (active && meJson.user && meJson.user.role === "student") {
+          setAuthUser(meJson.user);
+          setPeers(meJson.peers || []);
+          const wsRes = await fetch("/api/workspace");
+          if (wsRes.ok) {
+            const wsJson = (await wsRes.json()) as { workspace?: StudyWorkspaceData };
+            if (active && wsJson.workspace) {
+              const merged: StudyWorkspaceData = {
+                ...wsJson.workspace,
+                settings: localWs.settings,
+              };
+              setData(merged);
+              setActiveThreadId(merged.threads[0]?.id || "");
+              setSyncState("synced");
+              return;
+            }
+          }
+        }
+      } catch {
+        // 探测登录态失败时平滑回退本地模式
+      }
+
+      if (active) {
+        setData(localWs);
+        setActiveThreadId(localWs.threads[0]?.id || "");
+      }
+    }
+
+    void bootstrap();
+
     fetch("/api/ai/test")
       .then((r) => r.json())
       .then((info: { serverKeyConfigured?: boolean }) => {
         if (active && info.serverKeyConfigured) setHasServerKey(true);
       })
-      .catch(() => {
-        // 忽略探测失败
-      });
+      .catch(() => {});
+
     return () => {
       active = false;
+      if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
     };
   }, []);
 
@@ -79,13 +135,61 @@ export function StudyApp() {
     return () => clearTimeout(t);
   }, [toast]);
 
+  function scheduleCloudSync(nextData: StudyWorkspaceData, currentUser: AuthUser | null) {
+    if (!currentUser || currentUser.role !== "student") return;
+    setSyncState("syncing");
+    if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
+    syncTimerRef.current = setTimeout(async () => {
+      try {
+        const res = await fetch("/api/workspace", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            mistakes: nextData.mistakes,
+            practices: nextData.practices,
+            threads: nextData.threads,
+            settings: { ...nextData.settings, apiKey: "" },
+          }),
+        });
+        setSyncState(res.ok ? "synced" : "local");
+      } catch {
+        setSyncState("local");
+      }
+    }, 350);
+  }
+
   function updateData(updater: (prev: StudyWorkspaceData) => StudyWorkspaceData) {
     setData((prev) => {
       if (!prev) return prev;
       const next = updater(prev);
       void saveWorkspace(next);
+      scheduleCloudSync(next, authUser);
       return next;
     });
+  }
+
+  async function handleStudentAuthSuccess(user: AuthUser, nextPeers: BoundPeer[]) {
+    setAuthUser(user);
+    setPeers(nextPeers);
+    setShowAuthModal(false);
+    try {
+      const wsRes = await fetch("/api/workspace");
+      if (wsRes.ok && data) {
+        const wsJson = (await wsRes.json()) as { workspace?: StudyWorkspaceData };
+        if (wsJson.workspace) {
+          const merged: StudyWorkspaceData = {
+            ...wsJson.workspace,
+            settings: data.settings,
+          };
+          setData(merged);
+          setActiveThreadId(merged.threads[0]?.id || "");
+          void saveWorkspace(merged);
+          setSyncState("synced");
+        }
+      }
+    } catch {
+      // ignore
+    }
   }
 
   function openTutorWithContext({
@@ -163,12 +267,28 @@ export function StudyApp() {
           </div>
           <div>
             <strong>高中 AI 错题学习台</strong>
-            <span>拍照识卷 · 出题 · DeepSeek</span>
+            <span>拍搜解疑 · 个性化深度学习</span>
           </div>
         </div>
 
         <nav className="side-nav" aria-label="主导航">
-          {NAV_ITEMS.map((item) => (
+          <div className="nav-group-label">模块一 · 日常拍搜</div>
+          {MODULE_ONE_ITEMS.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className={`nav-btn ${tab === item.id ? "active" : ""}`}
+              onClick={() => setTab(item.id)}
+            >
+              <item.icon size={19} />
+              <span>{item.label}</span>
+            </button>
+          ))}
+
+          <div className="nav-group-label" style={{ marginTop: 10 }}>
+            模块二 · 个性化攻克
+          </div>
+          {MODULE_TWO_ITEMS.map((item) => (
             <button
               key={item.id}
               type="button"
@@ -185,11 +305,26 @@ export function StudyApp() {
         </nav>
 
         <div className="sidebar-footer">
+          <button
+            type="button"
+            className="role-link-btn"
+            onClick={() => setShowAuthModal(true)}
+          >
+            <UserCircle2 size={16} />
+            <span>
+              {authUser
+                ? `${authUser.displayName}（${peers.length} 位老师）`
+                : "学生登录 / 绑定老师"}
+            </span>
+            <Link2 size={15} />
+          </button>
+
           <Link href="/teacher" className="role-link-btn">
             <UserCheck size={16} />
             <span>教师工作台</span>
             <ArrowUpRight size={15} />
           </Link>
+
           <button
             type="button"
             className="key-status-btn"
@@ -208,21 +343,39 @@ export function StudyApp() {
       <div className="main-col">
         <header className="topbar">
           <div className="topbar-title-wrap">
-            <h1>{NAV_ITEMS.find((n) => n.id === tab)?.label}</h1>
+            <h1>{ALL_NAV_ITEMS.find((n) => n.id === tab)?.label}</h1>
           </div>
           <div className="topbar-right row-actions">
+            <button
+              type="button"
+              className={`btn-secondary sm ${authUser ? "auth-ok-btn" : ""}`}
+              onClick={() => setShowAuthModal(true)}
+            >
+              <UserCircle2 size={15} />
+              <span className="hide-xs">
+                {authUser
+                  ? `${authUser.displayName}${syncState === "syncing" ? " · 同步中" : ""}`
+                  : "登录/绑老师"}
+              </span>
+              <span className="show-xs">{authUser ? authUser.displayName : "登录"}</span>
+            </button>
+
             <Link href="/teacher" className="btn-secondary sm mobile-role-link">
               <UserCheck size={15} />
               教师端
             </Link>
+
             <button
               type="button"
               className={`ai-pill ${isLiveAi ? "live" : ""}`}
               onClick={() => setShowSettings(true)}
             >
               <span className={`status-dot ${isLiveAi ? "live" : ""}`} />
-              {isLiveAi ? `DeepSeek · ${data.settings.chatModel}` : "配置 DeepSeek Key"}
+              <span className="ai-pill-model">
+                {isLiveAi ? `DeepSeek · ${data.settings.chatModel}` : "配置 Key"}
+              </span>
             </button>
+            <ThemeToggle />
           </div>
         </header>
 
@@ -236,8 +389,11 @@ export function StudyApp() {
                   ...prev,
                   mistakes: [...items, ...prev.mistakes],
                 }));
-                setToast(`已将 ${items.length} 道错题自动记入错题本！`);
-                setTab("mistakes");
+                setToast(
+                  `已将 ${items.length} 道错题收录进错题本${
+                    authUser ? "并实时同步给绑定老师" : ""
+                  }！`
+                );
               }}
               onAskCandidate={(candidate: ScannedCandidate, mode: TutorMode, img?: string) => {
                 openTutorWithContext({
@@ -347,7 +503,7 @@ export function StudyApp() {
                   studentAnswer: q.userAnswer || "变式练习作答有误",
                   correctAnswer: q.referenceAnswer,
                   analysis: q.explanation,
-                  errorType: "思路缺失",
+                  errorType: "思路方法缺失",
                   errorReason: q.aiFeedback || "变式练习未独立做对",
                   sourceLabel: `AI 变式练习（${q.difficulty}）`,
                   status: "unreviewed",
@@ -400,7 +556,7 @@ export function StudyApp() {
                       content:
                         mode === "step_by_step"
                           ? "新会话已就绪（当前为 **一步一步教** 模式）。发文字题目或直接粘贴题目截图，我会一步步带你把思路理顺！"
-                          : "新会话已就绪（当前为 **一键解答** 模式）。发文字题目或粘贴截图，我直接给你规范分步解析与易错总结。",
+                          : "新会话已就绪（当前为 **一键解答** 模式）。发文字题目或粘贴截图，我直接给你规范分步解析、公式推导与理科原理示意图。",
                       createdAt: new Date().toISOString(),
                     },
                   ],
@@ -430,7 +586,7 @@ export function StudyApp() {
                   studentAnswer: "来自 DeepSeek 问答讨论",
                   correctAnswer: "见下方解析摘要",
                   analysis: answerText,
-                  errorType: "未知",
+                  errorType: "思路方法缺失",
                   errorReason: "问答中主动收藏待巩固",
                   sourceLabel: "DeepSeek 问答收录",
                   sourceImageDataUrl: img,
@@ -450,7 +606,7 @@ export function StudyApp() {
                   studentAnswer: "问答关联题目",
                   correctAnswer: "待核对",
                   analysis: "",
-                  errorType: "未知",
+                  errorType: "思路方法缺失",
                   errorReason: "问答巩固练习",
                   sourceLabel: "DeepSeek 问答",
                   status: "practicing",
@@ -469,7 +625,7 @@ export function StudyApp() {
         </main>
 
         <nav className="mobile-tabbar" aria-label="移动底部导航">
-          {NAV_ITEMS.map((item) => (
+          {ALL_NAV_ITEMS.map((item) => (
             <button
               key={item.id}
               type="button"
@@ -482,6 +638,30 @@ export function StudyApp() {
           ))}
         </nav>
       </div>
+
+      {showAuthModal && (
+        <AuthGateModal
+          role="student"
+          user={authUser}
+          peers={peers}
+          storageDriver={storageDriver}
+          allowGuestMode
+          onAuthSuccess={(u, p) => void handleStudentAuthSuccess(u, p)}
+          onPeersUpdated={setPeers}
+          onInviteCodeRefreshed={(code) =>
+            setAuthUser((prev) => (prev ? { ...prev, inviteCode: code } : prev))
+          }
+          onLogout={() => {
+            setAuthUser(null);
+            setPeers([]);
+            setSyncState("local");
+            setShowAuthModal(false);
+            setToast("已退出账号，切换回本地体验模式。");
+          }}
+          onClose={() => setShowAuthModal(false)}
+          onNotify={setToast}
+        />
+      )}
 
       {showSettings && (
         <SettingsModal
@@ -507,6 +687,7 @@ export function StudyApp() {
               const imported = parseImportedWorkspace(raw, data.settings || DEFAULT_SETTINGS);
               setData(imported);
               void saveWorkspace(imported);
+              scheduleCloudSync(imported, authUser);
               setActiveThreadId(imported.threads[0]?.id || "");
               setShowSettings(false);
               setToast(`备份已恢复，共载入 ${imported.mistakes.length} 道错题。`);
@@ -517,6 +698,7 @@ export function StudyApp() {
           onReset={() => {
             void resetWorkspace().then((fresh) => {
               setData(fresh);
+              scheduleCloudSync(fresh, authUser);
               setActiveThreadId(fresh.threads[0]?.id || "");
               setShowSettings(false);
               setToast("已重置为初始脱敏示例数据。");

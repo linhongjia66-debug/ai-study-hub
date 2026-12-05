@@ -1,9 +1,9 @@
 "use client";
 
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { Check, ClipboardCopy, Flame, PieChart, ShieldCheck } from "lucide-react";
+import { normalizeErrorType } from "@/lib/ai-prompts";
 import { ERROR_TYPES, SUBJECTS, type GeneratedQuestion, type MistakeItem } from "@/types/study";
-import { useState } from "react";
 
 export function OverviewReport({
   mistakes,
@@ -32,7 +32,9 @@ export function OverviewReport({
 
     const byErrorType = ERROR_TYPES.map((type) => ({
       type,
-      count: mistakes.filter((m) => m.errorType === type).length,
+      count: mistakes.filter(
+        (m) => normalizeErrorType(m.errorType, m.subject) === type
+      ).length,
     })).filter((x) => x.count > 0);
 
     const topicMap = new Map<string, { subject: string; topic: string; count: number; unmastered: number }>();
@@ -89,7 +91,7 @@ export function OverviewReport({
             .map((t, i) => `${i + 1}. [${t.subject}] ${t.topic}（共 ${t.count} 题，待攻克 ${t.unmastered} 题）`)
         : ["- 暂无明显集中错题"]),
       ``,
-      `四、主要错因线索`,
+      `四、主要错因线索（精细 9 类拆解）`,
       ...(stats.byErrorType.length
         ? stats.byErrorType.map((e) => `- ${e.type}：${e.count} 次`)
         : ["- 暂无记录"]),
@@ -154,7 +156,7 @@ export function OverviewReport({
             </h3>
           </div>
           {stats.bySubject.length === 0 ? (
-            <p className="meta-muted">暂无学科统计，先去拍照识卷收录几道错题吧。</p>
+            <p className="meta-muted">暂无学科统计，先去拍题搜题收录几道错题吧。</p>
           ) : (
             <div className="bar-list">
               {stats.bySubject.map((item) => (
@@ -180,7 +182,7 @@ export function OverviewReport({
         <section className="panel stack-md">
           <div className="section-head">
             <h3>
-              <ShieldCheck size={18} /> 错因类型拆解
+              <ShieldCheck size={18} /> 错因类型拆解（全学科精细分类）
             </h3>
           </div>
           {stats.byErrorType.length === 0 ? (

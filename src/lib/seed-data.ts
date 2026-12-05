@@ -1,5 +1,6 @@
 import type {
   ChatThread,
+  DetectedQuestionRegion,
   GeneratedQuestion,
   MistakeItem,
   ScannedCandidate,
@@ -17,10 +18,11 @@ export const SEED_MISTAKES: MistakeItem[] = [
     topic: "匀变速直线运动 · 换向与路程",
     stem: "一物体沿直线做匀变速运动，取向右为正。已知 $t=0\\,\\text{s}$ 时 $v_0=-4\\,\\text{m/s}$，$t=2\\,\\text{s}$ 时 $v=0$，$t=5\\,\\text{s}$ 时 $v=6\\,\\text{m/s}$。求前 $5\\,\\text{s}$ 内的位移、路程与平均速率。",
     studentAnswer: "位移 $5\\,\\text{m}$，路程 $5\\,\\text{m}$，平均速率 $1\\,\\text{m/s}$。",
+    correctionNote: "红笔圈出“$t=2\\,\\text{s}$ 换向”，批注：分两段算三角形面积！",
     correctAnswer: "位移 $5\\,\\text{m}$，路程 $13\\,\\text{m}$，平均速率 $2.6\\,\\text{m/s}$。",
     analysis:
       "物体在 $t=2\\,\\text{s}$ 时速度由负变正发生换向。$0\\sim 2\\,\\text{s}$ 位移 $x_1=-4\\,\\text{m}$（路程 $4\\,\\text{m}$）；$2\\sim 5\\,\\text{s}$ 位移 $x_2=+9\\,\\text{m}$（路程 $9\\,\\text{m}$）。合位移 $x=x_1+x_2=5\\,\\text{m}$，总路程 $s=|x_1|+|x_2|=13\\,\\text{m}$，平均速率 $\\bar{v}_{\\text{率}}=\\frac{13}{5}=2.6\\,\\text{m/s}$。",
-    errorType: "概念误解",
+    errorType: "概念原理误解",
     errorReason: "未在速度为零处分段，直接把合位移当成了总路程。",
     sourceLabel: "高一物理周测（脱敏示例）第 6 题",
     status: "practicing",
@@ -38,7 +40,7 @@ export const SEED_MISTAKES: MistakeItem[] = [
     correctAnswer: "$a \\le 1$",
     analysis:
       "二次函数开口向上，对称轴为 $x=a$，其单调递增区间为 $[a,+\\infty)$。要使 $[1,4] \\subseteq [a,+\\infty)$，必须满足对称轴在区间左侧（或左端点），即 $a \\le 1$。",
-    errorType: "思路缺失",
+    errorType: "思路方法缺失",
     errorReason: "把“在区间上递增”所需的包含关系方向写反，未画数轴辅助判断。",
     sourceLabel: "高一数学作业（脱敏示例）第 11 题",
     status: "unreviewed",
@@ -55,7 +57,7 @@ export const SEED_MISTAKES: MistakeItem[] = [
     correctAnswer: "$\\text{CaCO}_3 + 2\\text{H}^+ = \\text{Ca}^{2+} + \\text{H}_2\\text{O} + \\text{CO}_2\\uparrow$",
     analysis:
       "书写离子方程式时，只有易溶且易电离的强电解质才能拆成离子。$\\text{CaCO}_3$ 难溶于水，必须保留化学式，不能拆写成 $\\text{Ca}^{2+}$ 和 $\\text{CO}_3^{2-}$。",
-    errorType: "概念误解",
+    errorType: "表达/书写不规范",
     errorReason: "将难溶盐 $\\text{CaCO}_3$ 错误拆分为自由移动离子。",
     sourceLabel: "高一化学随堂小测（脱敏示例）第 4 题",
     status: "mastered",
@@ -108,32 +110,57 @@ export const SEED_THREADS: ChatThread[] = [
   },
 ];
 
+export const DEMO_DETECTED_REGIONS: DetectedQuestionRegion[] = [
+  {
+    id: "region-demo-1",
+    indexLabel: "第 1 题",
+    bbox: { x: 0.04, y: 0.21, width: 0.92, height: 0.26 },
+    summary: "木块静止在倾角为 θ 的粗糙斜面上，沿斜面向上拉力 F，判断静摩擦力方向",
+    subject: "物理",
+    statusGuess: "wrong",
+    hasRedMark: true,
+  },
+  {
+    id: "region-demo-2",
+    indexLabel: "第 2 题",
+    bbox: { x: 0.04, y: 0.49, width: 0.92, height: 0.25 },
+    summary: "物体从静止开始做匀加速直线运动，第 1 s 内位移为 2 m，求第 3 s 内的位移",
+    subject: "物理",
+    statusGuess: "corrected",
+    hasRedMark: true,
+  },
+];
+
 export const DEMO_SCAN_CANDIDATES: ScannedCandidate[] = [
   {
     tempId: "scan-demo-1",
+    regionId: "region-demo-1",
     selected: true,
     subject: "物理",
     topic: "受力分析 · 静摩擦力方向判断",
     stem: "木块静止在倾角为 $\\theta$ 的粗糙斜面上，若用一个沿斜面向上的较小拉力 $F$ 拉木块，木块仍保持静止，则木块所受静摩擦力的方向（ ）。",
-    studentAnswer: "学生手写：一定沿斜面向下（判错）",
+    studentAnswer: "黑笔原答：一定沿斜面向下",
+    correctionNote: "红笔打叉 [×]，未写订正说明",
     correctAnswer: "可能沿斜面向上、可能沿斜面向下，也可能为零。",
     analysis:
       "将重力沿斜面分解为 $G_1 = mg\\sin\\theta$。若 $F < mg\\sin\\theta$，静摩擦力沿斜面向上；若 $F = mg\\sin\\theta$，静摩擦力为 $0$；若 $F > mg\\sin\\theta$，静摩擦力沿斜面向下。",
-    errorType: "概念误解",
+    errorType: "概念原理误解",
     errorReason: "默认“加了向上拉力，摩擦力就一定向下”，忽略了 $F$ 与 $mg\\sin\\theta$ 的大小分类讨论。",
     isWrong: true,
   },
   {
     tempId: "scan-demo-2",
+    regionId: "region-demo-2",
     selected: true,
     subject: "物理",
     topic: "自由落体与匀变速位移比例",
     stem: "物体从静止开始做匀加速直线运动，第 $1\\,\\text{s}$ 内位移为 $2\\,\\text{m}$，求第 $3\\,\\text{s}$ 内的位移。",
-    studentAnswer: "学生手写：$x = 2 \\times 3^2 = 18\\,\\text{m}$（判错）",
+    studentAnswer: "黑笔原答：$x = 2 \\times 3^2 = 18\\,\\text{m}$",
+    correctionNote: "红笔打叉 [×]，批注“前 3 s 与第 3 s 内混淆”",
     correctAnswer: "$10\\,\\text{m}$",
     analysis:
       "初速度为零的匀加速直线运动，连续相等时间内的位移比为 $1:3:5:\\dots:(2n-1)$。第 $1\\,\\text{s}$ 内为 $2\\,\\text{m}$，则第 $3\\,\\text{s}$ 内为 $5 \\times 2 = 10\\,\\text{m}$。$18\\,\\text{m}$ 是“前 $3\\,\\text{s}$”的总位移，而非“第 $3\\,\\text{s}$ 内”。",
-    errorType: "审题偏差",
+    errorType: "审题/条件遗漏",
     errorReason: "混淆了“第 $3\\,\\text{s}$ 内”与“前 $3\\,\\text{s}$ 内”的时间区间表述。",
     isWrong: true,
   },

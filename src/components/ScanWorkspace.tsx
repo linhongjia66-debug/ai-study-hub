@@ -177,6 +177,7 @@ export function ScanWorkspace({
 
   // 解析结果缓存与整图结果
   const [solvedByRegion, setSolvedByRegion] = useState<Record<string, ScannedCandidate>>({});
+  const [dirtyRegionIds, setDirtyRegionIds] = useState<Record<string, boolean>>({});
   const [wholePageCandidates, setWholePageCandidates] = useState<ScannedCandidate[]>([]);
   const [activeWholeIdx, setActiveWholeIdx] = useState(0);
   const [savedRegionIds, setSavedRegionIds] = useState<Record<string, boolean>>({});
@@ -190,6 +191,7 @@ export function ScanWorkspace({
     setSelectedRegionIds([]);
     setActiveRegionId("");
     setSolvedByRegion({});
+    setDirtyRegionIds({});
     setWholePageCandidates([]);
     setActiveWholeIdx(0);
     setSavedRegionIds({});
@@ -312,14 +314,15 @@ export function ScanWorkspace({
 
   async function solveSingleRegion(
     region: DetectedQuestionRegion,
-    overrideImageUrl?: string
+    overrideImageUrl?: string,
+    forceRefresh = false
   ): Promise<ScannedCandidate | null> {
     const sourceUrl = overrideImageUrl || imageDataUrl;
     if (!sourceUrl) return null;
 
     setActiveRegionId(region.id);
     setWholePageCandidates([]);
-    if (solvedByRegion[region.id]) {
+    if (!forceRefresh && !dirtyRegionIds[region.id] && solvedByRegion[region.id]) {
       return solvedByRegion[region.id];
     }
 
@@ -332,6 +335,7 @@ export function ScanWorkspace({
         headers: buildAiRequestHeaders(settings),
         body: JSON.stringify({
           imageDataUrl: croppedUrl,
+          contextImageDataUrl: sourceUrl,
           subjectHint: subjectHint === "自动识别" ? region.subject : subjectHint,
           extraNote: extraNote.trim() || undefined,
           scanScope: "cropped_focus",
@@ -349,6 +353,12 @@ export function ScanWorkspace({
       }
       const primary = mergeBlockCandidates(data.items, region.id, croppedUrl);
       setSolvedByRegion((prev) => ({ ...prev, [region.id]: primary }));
+      setDirtyRegionIds((prev) => {
+        if (!prev[region.id]) return prev;
+        const next = { ...prev };
+        delete next[region.id];
+        return next;
+      });
       if (data.notice) setScanNotice(data.notice);
       return primary;
     } catch (e) {
@@ -468,7 +478,7 @@ export function ScanWorkspace({
         const reg = targetRegions[i];
         setBatchProgress(`正在收录第 ${i + 1} / ${targetRegions.length} 题…`);
         setSolvingId(reg.id);
-        let solved = solvedByRegion[reg.id];
+        let solved = dirtyRegionIds[reg.id] ? undefined : solvedByRegion[reg.id];
         if (!solved) {
           const croppedUrl = await cropImageDataUrl(imageDataUrl, reg.bbox);
           const res = await fetch("/api/ai/scan", {
@@ -476,6 +486,7 @@ export function ScanWorkspace({
             headers: buildAiRequestHeaders(settings),
             body: JSON.stringify({
               imageDataUrl: croppedUrl,
+              contextImageDataUrl: imageDataUrl,
               subjectHint: subjectHint === "自动识别" ? reg.subject : subjectHint,
               extraNote: extraNote.trim() || undefined,
               scanScope: "cropped_focus",
@@ -489,6 +500,12 @@ export function ScanWorkspace({
           if (res.ok && data.items && data.items[0]) {
             solved = mergeBlockCandidates(data.items, reg.id, croppedUrl);
             setSolvedByRegion((prev) => ({ ...prev, [reg.id]: solved! }));
+            setDirtyRegionIds((prev) => {
+              if (!prev[reg.id]) return prev;
+              const next = { ...prev };
+              delete next[reg.id];
+              return next;
+            });
           }
         }
         if (solved) collected.push(solved);
@@ -534,6 +551,10 @@ export function ScanWorkspace({
   }
 
   const wrongRegions = useMemo(() => regions.filter(isWrongLikeRegion), [regions]);
+  const activeRegion = useMemo(
+    () => regions.find((r) => r.id === activeRegionId),
+    [regions, activeRegionId]
+  );
   const isWholeMode = wholePageCandidates.length > 0;
   const currentCandidate: ScannedCandidate | undefined = isWholeMode
     ? wholePageCandidates[activeWholeIdx]
@@ -674,9 +695,10 @@ export function ScanWorkspace({
               onModeChange={setInteractionMode}
               onSelectRegion={(reg) => void solveSingleRegion(reg)}
               onAddManualRegion={handleAddManualRegion}
-              onUpdateRegionBox={(id, bbox) =>
-                setRegions((prev) => prev.map((r) => (r.id === id ? { ...r, bbox } : r)))
-              }
+              onUpdateRegionBox={(id, bbox) => {
+                setRegions((prev) => prev.map((r) => (r.id === id ? { ...r, bbox } : r)));
+                setDirtyRegionIds((prev) => ({ ...prev, [id]: true }));
+              }}
               onDeleteRegion={(id) => {
                 setRegions((prev) => prev.filter((r) => r.id !== id));
                 setSelectedRegionIds((prev) => prev.filter((x) => x !== id));
@@ -848,6 +870,26 @@ export function ScanWorkspace({
 
             {scanError && <div className="alert error">{scanError}</div>}
             {scanNotice && !scanError && <div className="alert info">{scanNotice}</div>}
+            {activeRegion && dirtyRegionIds[activeRegion.id] && !solvingId && (
+              <div
+                className="alert info"
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 10,
+                }}
+              >
+                <span>题框已微调，点击即可按新框完整重解并更新原图。</span>
+                <button
+                  type="button"
+                  className="btn-primary sm"
+                  onClick={() => void solveSingleRegion(activeRegion, undefined, true)}
+                >
+                  按新框重解
+                </button>
+              </div>
+            )}
 
             <div className="zyb-sheet-body">
               {detecting || wholeScanning || (solvingId && !currentCandidate) ? (

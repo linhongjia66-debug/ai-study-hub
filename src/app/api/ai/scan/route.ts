@@ -12,6 +12,7 @@ import type { ScannedCandidate } from "@/types/study";
 
 const reqSchema = z.object({
   imageDataUrl: z.string().min(30),
+  contextImageDataUrl: z.string().min(30).optional(),
   subjectHint: z.string().optional(),
   extraNote: z.string().max(400).optional(),
   scanScope: z.enum(["wrong_only", "cropped_focus", "all"]).default("wrong_only"),
@@ -63,21 +64,53 @@ export async function POST(req: Request) {
       });
     }
 
+    const hasContextImage =
+      body.scanScope === "cropped_focus" &&
+      Boolean(body.contextImageDataUrl) &&
+      body.contextImageDataUrl !== body.imageDataUrl;
+
     const userText = [
       body.scanScope === "cropped_focus"
-        ? "请精准识读并解答这张学生框选出的单题图片（只解画面内的目标题目），返回 JSON。"
+        ? hasContextImage
+          ? "请精准识读并解答【图 1（目标单题高清裁剪图）】对应的这道题。若图 1 边缘轻微裁掉了末尾选项（A/B/C/D）或紧邻的配图（如图甲/图乙），请务必从【图 2（整页原图）】定位同一道题补全完整信息后再严谨推导作答（先写分步推导与单位/数量级验算，再输出最终答案）。返回标准 JSON。"
+          : "请精准识读并解答这张学生框选出的单题图片（只解画面内的目标题目；先写分步推导与单位/数量级验算，再输出最终答案），返回标准 JSON。"
         : body.scanScope === "wrong_only"
-          ? "请识别这张作业/试卷照片中的错题、订正题或未完成题（跳过已打勾做对的题），按 JSON 格式输出。"
-          : "请识别这张作业/试卷照片中的所有完整题目，按 JSON 格式输出。",
+          ? "请识别这张作业/试卷照片中的错题、订正题或未完成题（跳过已打勾做对的题；先分步推导验算再定答案），按 JSON 格式输出。"
+          : "请识别这张作业/试卷照片中的所有完整题目（先分步推导验算再定答案），按 JSON 格式输出。",
       body.extraNote ? `用户筛选/补充要求（务必严格遵守）：${body.extraNote}` : "",
     ]
       .filter(Boolean)
       .join("\n");
 
+    const userContent: Array<
+      | { type: "text"; text: string }
+      | { type: "image_url"; image_url: { url: string; detail: "high" } }
+    > = [
+      { type: "text", text: userText },
+      {
+        type: "image_url",
+        image_url: {
+          url: body.imageDataUrl,
+          detail: "high",
+        },
+      },
+    ];
+
+    if (hasContextImage && body.contextImageDataUrl) {
+      userContent.push({
+        type: "image_url",
+        image_url: {
+          url: body.contextImageDataUrl,
+          detail: "high",
+        },
+      });
+    }
+
     const { content } = await callDeepSeekJson(
       config,
       {
         model: config.visionModel,
+        temperature: 0,
         messages: [
           {
             role: "system",
@@ -85,28 +118,19 @@ export async function POST(req: Request) {
               body.subjectHint,
               body.scanScope,
               body.penConvention,
-              body.extraNote
+              body.extraNote,
+              hasContextImage
             ),
           },
           {
             role: "user",
-            content: [
-              { type: "text", text: userText },
-              {
-                type: "image_url",
-                image_url: {
-                  url: body.imageDataUrl,
-                  detail: "high",
-                },
-              },
-            ],
+            content: userContent,
           },
         ],
         response_format: { type: "json_object" },
-        thinking: { type: "disabled" },
         max_tokens: 8192,
       },
-      90000
+      110000
     );
 
     const parsed = extractJsonPayload<{ items?: unknown[] } | unknown[]>(content);

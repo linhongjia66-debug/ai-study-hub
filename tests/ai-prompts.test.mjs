@@ -7,7 +7,10 @@ import {
   normalizeErrorType,
   repairJsonString,
 } from "../src/lib/ai-prompts.ts";
-import { consolidateDetectedRegions } from "../src/lib/region-utils.ts";
+import {
+  consolidateDetectedRegions,
+  expandRegionBoxesSafely,
+} from "../src/lib/region-utils.ts";
 import { getOrderedErrorTypes } from "../src/types/study.ts";
 
 test("extractJsonPayload repairs unescaped LaTeX backslashes without losing \\t/\\f/\\r commands", () => {
@@ -79,6 +82,21 @@ test("scan & detect prompts enforce pen color separation and scope constraints",
   assert.match(detectPrompt, /bbox/);
   assert.match(detectPrompt, /statusGuess/);
   assert.match(detectPrompt, /一道大题一个整块/);
+  assert.match(detectPrompt, /严禁停在题干括号处/);
+  assert.match(detectPrompt, /双栏试卷严格分栏/);
+
+  const dualScanPrompt = buildScanSystemPrompt(
+    "物理",
+    "cropped_focus",
+    "black_answer_red_correction",
+    undefined,
+    true
+  );
+  assert.match(dualScanPrompt, /双图上下文兜底规则/);
+  assert.ok(
+    dualScanPrompt.indexOf('"analysis"') < dualScanPrompt.indexOf('"correctAnswer"'),
+    "analysis must precede correctAnswer in schema to prevent guess-then-rationalize"
+  );
 });
 
 test("consolidateDetectedRegions merges overlapping/adjacent blank strips into whole-passage blocks without merging distinct physics questions", () => {
@@ -107,4 +125,57 @@ test("consolidateDetectedRegions merges overlapping/adjacent blank strips into w
   ];
   const mergedPhysics = consolidateDetectedRegions(distinctPhysics);
   assert.equal(mergedPhysics.length, 2);
+});
+
+test("expandRegionBoxesSafely pads option rows without crossing columns and extends bottom diagram questions", () => {
+  // 复刻真实双栏物理试卷场景：左栏第1题 + 左栏栏底第2题(漏了下方图甲/图乙和选项) + 右栏第4题
+  const sample = [
+    {
+      id: "q1",
+      indexLabel: "第1题",
+      bbox: { x: 0.05, y: 0.05, width: 0.65, height: 0.24 },
+      summary: "沙尘颗粒匀速降落时间计算（含A-D选项）",
+      subject: "物理",
+      statusGuess: "wrong",
+      hasRedMark: true,
+      hasOptions: true,
+      hasDiagram: false,
+    },
+    {
+      id: "q2",
+      indexLabel: "第2题",
+      bbox: { x: 0.05, y: 0.34, width: 0.65, height: 0.24 },
+      summary: "如图所示滑轮连接体加速度（图甲图乙）",
+      subject: "物理",
+      statusGuess: "wrong",
+      hasRedMark: true,
+      hasOptions: true,
+      hasDiagram: true,
+    },
+    {
+      id: "q4",
+      indexLabel: "第4题",
+      bbox: { x: 0.74, y: 0.05, width: 0.22, height: 0.32 },
+      summary: "右栏摩擦力计算",
+      subject: "物理",
+      statusGuess: "unanswered",
+      hasRedMark: false,
+      hasOptions: true,
+      hasDiagram: true,
+    },
+  ];
+
+  const expanded = expandRegionBoxesSafely(sample);
+  const q1 = expanded.find((r) => r.id === "q1");
+  const q2 = expanded.find((r) => r.id === "q2");
+  const q4 = expanded.find((r) => r.id === "q4");
+
+  // 第 1 题底部应略微外扩以包全选项，但绝不侵入第 2 题顶部，且不侵入右栏第 4 题
+  assert.ok(q1.bbox.y + q1.bbox.height > 0.29);
+  assert.ok(q1.bbox.y + q1.bbox.height < q2.bbox.y);
+  assert.ok(q1.bbox.x + q1.bbox.width < q4.bbox.x);
+
+  // 第 2 题在栏底且带配图/选项信号、下方留白大，应自动向下延伸以兜底包住图甲/图乙与选项
+  assert.ok(q2.bbox.y + q2.bbox.height >= 0.8);
+  assert.ok(q2.bbox.x + q2.bbox.width < q4.bbox.x);
 });

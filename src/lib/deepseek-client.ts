@@ -53,11 +53,11 @@ export function translateUpstreamError(status: number, detail?: string): string 
   return detail ? `DeepSeek 请求失败（${status}）：${detail}` : `DeepSeek 请求失败（HTTP ${status}）`;
 }
 
-export async function callDeepSeekJson(
+async function postChatCompletion(
   config: ResolvedAiConfig,
   payload: Record<string, unknown>,
-  timeoutMs = 75000
-): Promise<{ content: string; usage?: Record<string, number> }> {
+  timeoutMs: number
+): Promise<{ ok: boolean; status: number; errDetail: string; content?: string; usage?: Record<string, number> }> {
   const res = await fetch(`${config.baseUrl}/chat/completions`, {
     method: "POST",
     headers: {
@@ -79,16 +79,62 @@ export async function callDeepSeekJson(
     } catch {
       // ignore non-JSON error body
     }
-    throw new Error(translateUpstreamError(res.status, errDetail));
+    return { ok: false, status: res.status, errDetail };
   }
 
   const data = (await res.json()) as {
-    choices?: { message?: { content?: string } }[];
+    choices?: { message?: { content?: string; reasoning_content?: string } }[];
     usage?: Record<string, number>;
   };
-  const content = data.choices?.[0]?.message?.content;
-  if (typeof content !== "string" || !content.trim()) {
+  const msg = data.choices?.[0]?.message;
+  const content =
+    typeof msg?.content === "string" && msg.content.trim()
+      ? msg.content
+      : typeof msg?.reasoning_content === "string" && msg.reasoning_content.trim()
+        ? msg.reasoning_content
+        : "";
+  return { ok: true, status: res.status, errDetail: "", content, usage: data.usage };
+}
+
+export async function callDeepSeekJson(
+  config: ResolvedAiConfig,
+  payload: Record<string, unknown>,
+  timeoutMs = 75000
+): Promise<{ content: string; usage?: Record<string, number> }> {
+  let attempt = await postChatCompletion(config, payload, timeoutMs);
+
+  // 兼容部分推理模型或第三方中转站不支持 response_format / thinking / temperature 的情况
+  if (!attempt.ok && attempt.status === 400) {
+    const fallbackPayload: Record<string, unknown> = { ...payload };
+    let changed = false;
+    if (/thinking/i.test(attempt.errDetail) && "thinking" in fallbackPayload) {
+      delete fallbackPayload.thinking;
+      changed = true;
+    }
+    if (/response_format|json_object/i.test(attempt.errDetail) && "response_format" in fallbackPayload) {
+      delete fallbackPayload.response_format;
+      changed = true;
+    }
+    if (/temperature/i.test(attempt.errDetail) && "temperature" in fallbackPayload) {
+      delete fallbackPayload.temperature;
+      changed = true;
+    }
+    if (!changed && ("thinking" in fallbackPayload || "response_format" in fallbackPayload)) {
+      delete fallbackPayload.thinking;
+      delete fallbackPayload.response_format;
+      changed = true;
+    }
+    if (changed) {
+      attempt = await postChatCompletion(config, fallbackPayload, timeoutMs);
+    }
+  }
+
+  if (!attempt.ok) {
+    throw new Error(translateUpstreamError(attempt.status, attempt.errDetail));
+  }
+
+  if (!attempt.content) {
     throw new Error("DeepSeek 返回内容为空，请重试。");
   }
-  return { content, usage: data.usage };
+  return { content: attempt.content, usage: attempt.usage };
 }

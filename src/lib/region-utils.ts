@@ -8,6 +8,9 @@ const STATUS_SEVERITY: Record<DetectedQuestionRegion["statusGuess"], number> = {
   correct: 1,
 };
 
+const DIAGRAM_OR_OPTION_HINT_RE =
+  /如图|图甲|图乙|所示|滑轮|电路|图像|实验|装置|坐标|选择|单选|多选|选项|A-D/i;
+
 function boxArea(b: NormalizedBox): number {
   return Math.max(0, b.width) * Math.max(0, b.height);
 }
@@ -19,6 +22,20 @@ function intersectionArea(a: NormalizedBox, b: NormalizedBox): number {
   const y2 = Math.min(a.y + a.height, b.y + b.height);
   if (x2 <= x1 || y2 <= y1) return 0;
   return (x2 - x1) * (y2 - y1);
+}
+
+function horizontalOverlapRatio(a: NormalizedBox, b: NormalizedBox): number {
+  const overlap = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
+  const minW = Math.min(a.width, b.width);
+  if (minW <= 0 || overlap <= 0) return 0;
+  return overlap / minW;
+}
+
+function verticalOverlapRatio(a: NormalizedBox, b: NormalizedBox): number {
+  const overlap = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
+  const minH = Math.min(a.height, b.height);
+  if (minH <= 0 || overlap <= 0) return 0;
+  return overlap / minH;
 }
 
 function unionBox(a: NormalizedBox, b: NormalizedBox): NormalizedBox {
@@ -38,6 +55,12 @@ function shouldMergeBoxes(
   a: DetectedQuestionRegion,
   b: DetectedQuestionRegion
 ): boolean {
+  // 左右不同栏的题目绝不合并
+  const hOverlap = horizontalOverlapRatio(a.bbox, b.bbox);
+  if (hOverlap < 0.25) {
+    return false;
+  }
+
   const inter = intersectionArea(a.bbox, b.bbox);
   const minArea = Math.min(boxArea(a.bbox), boxArea(b.bbox));
   const unionArea = boxArea(a.bbox) + boxArea(b.bbox) - inter;
@@ -48,11 +71,7 @@ function shouldMergeBoxes(
   }
 
   // 2. 典型“英语短文按行/按空切成扁长碎片”：高度都很扁(<0.105)、同学科、水平重叠、垂直紧密相连(gap <= 0.024)
-  const horizOverlap =
-    Math.min(a.bbox.x + a.bbox.width, b.bbox.x + b.bbox.width) -
-    Math.max(a.bbox.x, b.bbox.x);
-  const minWidth = Math.min(a.bbox.width, b.bbox.width);
-  if (minWidth > 0 && horizOverlap / minWidth > 0.35) {
+  if (hOverlap > 0.35) {
     const gapY = Math.max(
       0,
       Math.max(b.bbox.y - (a.bbox.y + a.bbox.height), a.bbox.y - (b.bbox.y + b.bbox.height))
@@ -79,6 +98,8 @@ function mergeTwoRegions(
     bbox: unionBox(a.bbox, b.bbox),
     statusGuess: worseStatus,
     hasRedMark: a.hasRedMark || b.hasRedMark,
+    hasDiagram: a.hasDiagram || b.hasDiagram,
+    hasOptions: a.hasOptions || b.hasOptions,
     summary:
       a.summary === b.summary
         ? a.summary
@@ -118,4 +139,111 @@ export function consolidateDetectedRegions(
     ...r,
     indexLabel: r.indexLabel || `第 ${idx + 1} 题`,
   }));
+}
+
+/**
+ * 确定性安全留白与防漏图/防漏选项扩展器：
+ * 1. 给每个框四周增加防裁切安全留白（底部多留白防削选项），严格不侵占同栏上下题或左右相邻栏。
+ * 2. 若某题位于同栏最底部、下方仍留有大片页面空间、且含配图/选项信号但框体偏矮，
+ *    自动适度向下延伸，兜底包住紧邻题干下方的配图（图甲/图乙）和 A/B/C/D 选项。
+ */
+export function expandRegionBoxesSafely(
+  regions: DetectedQuestionRegion[]
+): DetectedQuestionRegion[] {
+  if (regions.length === 0) return regions;
+
+  const basePadTop = 0.008;
+  const basePadBottom = 0.024;
+  const basePadX = 0.01;
+
+  return regions.map((region, idx) => {
+    const b = region.bbox;
+    const curLeft = b.x;
+    const curTop = b.y;
+    const curRight = b.x + b.width;
+    const curBottom = b.y + b.height;
+
+    let nearestUpperBottom = 0;
+    let nearestLowerTop = 1;
+    let hasLowerInSameCol = false;
+    let nearestLeftColRight = 0;
+    let nearestRightColLeft = 1;
+
+    for (let j = 0; j < regions.length; j++) {
+      if (j === idx) continue;
+      const o = regions[j].bbox;
+      const oLeft = o.x;
+      const oTop = o.y;
+      const oRight = o.x + o.width;
+      const oBottom = o.y + o.height;
+
+      // 同栏上下邻题检测
+      if (horizontalOverlapRatio(b, o) >= 0.3) {
+        if (oBottom <= curTop + 0.01 && oBottom > nearestUpperBottom) {
+          nearestUpperBottom = oBottom;
+        }
+        if (oTop >= curBottom - 0.01 && oTop < nearestLowerTop) {
+          nearestLowerTop = oTop;
+          hasLowerInSameCol = true;
+        }
+      }
+
+      // 同行左右邻栏检测
+      if (verticalOverlapRatio(b, o) >= 0.25) {
+        if (oRight <= curLeft + 0.01 && oRight > nearestLeftColRight) {
+          nearestLeftColRight = oRight;
+        }
+        if (oLeft >= curRight - 0.01 && oLeft < nearestRightColLeft) {
+          nearestRightColLeft = oLeft;
+        }
+      }
+    }
+
+    const gapTop = Math.max(0, curTop - nearestUpperBottom);
+    const gapBottom = Math.max(0, nearestLowerTop - curBottom);
+    const gapLeft = Math.max(0, curLeft - nearestLeftColRight);
+    const gapRight = Math.max(0, nearestRightColLeft - curRight);
+
+    const addTop =
+      nearestUpperBottom > 0 ? Math.min(basePadTop, gapTop * 0.35) : Math.min(basePadTop, curTop);
+
+    // 底部防削选项：有下邻题时最多吃掉 72% 缝隙（优先给上方题的选项行留白），无下邻题时可吃满留白
+    let desiredBottomPad = basePadBottom;
+    const likelyHasBelowAssets =
+      Boolean(region.hasDiagram) ||
+      Boolean(region.hasOptions) ||
+      DIAGRAM_OR_OPTION_HINT_RE.test(region.summary || "");
+
+    // 栏底题常见“只框到题干末行，漏了下方图甲/图乙和选项”：下方空白 >= 12% 且自身高度 < 0.42 时智能下探
+    if (!hasLowerInSameCol && likelyHasBelowAssets && gapBottom >= 0.12 && b.height < 0.42) {
+      const maxAllowedExtra = Math.max(basePadBottom, 0.58 - b.height);
+      desiredBottomPad = Math.min(maxAllowedExtra, gapBottom * 0.78);
+    }
+
+    const addBottom = hasLowerInSameCol
+      ? Math.min(basePadBottom, gapBottom * 0.72)
+      : Math.min(desiredBottomPad, gapBottom);
+
+    const addLeft =
+      nearestLeftColRight > 0 ? Math.min(basePadX, gapLeft * 0.35) : Math.min(basePadX, curLeft);
+    const addRight =
+      nearestRightColLeft < 1
+        ? Math.min(basePadX, gapRight * 0.35)
+        : Math.min(basePadX, 1 - curRight);
+
+    const nextLeft = Math.max(0, curLeft - addLeft);
+    const nextTop = Math.max(0, curTop - addTop);
+    const nextRight = Math.min(1, curRight + addRight);
+    const nextBottom = Math.min(1, curBottom + addBottom);
+
+    return {
+      ...region,
+      bbox: {
+        x: Number(nextLeft.toFixed(4)),
+        y: Number(nextTop.toFixed(4)),
+        width: Number(Math.max(0.05, nextRight - nextLeft).toFixed(4)),
+        height: Number(Math.max(0.05, nextBottom - nextTop).toFixed(4)),
+      },
+    };
+  });
 }

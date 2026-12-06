@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { buildSessionCookieHeader, signSessionToken } from "@/lib/server-auth";
-import { getDbDriver, registerUser } from "@/lib/server-db";
+import { getDbDriverAsync, registerUser } from "@/lib/server-db";
 
 export const runtime = "nodejs";
 
@@ -22,8 +22,9 @@ export async function POST(req: Request) {
       role: body.role,
     });
     const token = signSessionToken({ uid: user.id, role: user.role });
+    const storageDriver = await getDbDriverAsync();
     return NextResponse.json(
-      { user, peers: [], storageDriver: getDbDriver() },
+      { user, peers: [], storageDriver },
       { headers: { "Set-Cookie": buildSessionCookieHeader(token) } }
     );
   } catch (err) {

@@ -6,7 +6,10 @@ import {
   normalizeSubject,
 } from "@/lib/ai-prompts";
 import { callDeepSeekJson, resolveAiConfig } from "@/lib/deepseek-client";
-import { consolidateDetectedRegions } from "@/lib/region-utils";
+import {
+  consolidateDetectedRegions,
+  expandRegionBoxesSafely,
+} from "@/lib/region-utils";
 import { DEMO_DETECTED_REGIONS } from "@/lib/seed-data";
 import type { DetectedQuestionRegion } from "@/types/study";
 
@@ -30,6 +33,8 @@ const rawRegionSchema = z.object({
     .enum(["wrong", "corrected", "unanswered", "correct", "unknown"])
     .optional(),
   hasRedMark: z.boolean().optional(),
+  hasOptions: z.boolean().optional(),
+  hasDiagram: z.boolean().optional(),
 });
 
 function clampBox(raw: number[]) {
@@ -58,6 +63,7 @@ export async function POST(req: Request) {
       config,
       {
         model: config.visionModel,
+        temperature: 0,
         messages: [
           {
             role: "system",
@@ -68,7 +74,7 @@ export async function POST(req: Request) {
             content: [
               {
                 type: "text",
-                text: "请快速识别这张作业/试卷照片中的所有完整题目边界框（bbox）、题干摘要和错题/订正状态，只返回 JSON。",
+                text: "请精准识别这张作业/试卷照片中的每道完整大题边界框（bbox）：选择题必须向下包全 A/B/C/D 选项，配图题必须包含题干下方/旁边的配图（如图甲/图乙），双栏试卷严禁跨栏包入相邻列题目。只返回 JSON。",
               },
               {
                 type: "image_url",
@@ -91,7 +97,7 @@ export async function POST(req: Request) {
     }
 
     const regions: DetectedQuestionRegion[] = list
-      .map((raw, idx) => {
+      .map((raw, idx): DetectedQuestionRegion | null => {
         const res = rawRegionSchema.safeParse(raw);
         if (!res.success) return null;
         const d = res.data;
@@ -104,7 +110,9 @@ export async function POST(req: Request) {
           subject: normalizeSubject(d.subject, "物理"),
           statusGuess,
           hasRedMark: d.hasRedMark ?? (statusGuess === "wrong" || statusGuess === "corrected"),
-        } satisfies DetectedQuestionRegion;
+          hasOptions: d.hasOptions,
+          hasDiagram: d.hasDiagram,
+        };
       })
       .filter((x): x is DetectedQuestionRegion => x !== null);
 
@@ -113,11 +121,12 @@ export async function POST(req: Request) {
     }
 
     const consolidated = consolidateDetectedRegions(regions);
+    const safelyExpanded = expandRegionBoxesSafely(consolidated);
 
     return NextResponse.json({
       demo: false,
       model: config.visionModel,
-      regions: consolidated,
+      regions: safelyExpanded,
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : "整页切题失败，请重试";

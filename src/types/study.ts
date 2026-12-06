@@ -46,6 +46,8 @@ export interface DetectedQuestionRegion {
   subject: Subject;
   statusGuess: "wrong" | "corrected" | "unanswered" | "correct" | "unknown";
   hasRedMark: boolean;
+  hasOptions?: boolean;
+  hasDiagram?: boolean;
   isManual?: boolean;
 }
 

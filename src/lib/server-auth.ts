@@ -38,6 +38,81 @@ export function verifyPassword(password: string, stored: string): boolean {
   }
 }
 
+const PBKDF2_ITERATIONS = 100_000;
+
+function bytesToHex(bytes: Uint8Array): string {
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function hexToBytes(hex: string): Uint8Array {
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+async function derivePbkdf2Hex(
+  password: string,
+  saltBytes: Uint8Array,
+  iterations: number
+): Promise<string> {
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) {
+    return crypto
+      .pbkdf2Sync(password, Buffer.from(saltBytes), iterations, 32, "sha256")
+      .toString("hex");
+  }
+  const keyMaterial = await subtle.importKey(
+    "raw",
+    new TextEncoder().encode(password),
+    "PBKDF2",
+    false,
+    ["deriveBits"]
+  );
+  const derived = await subtle.deriveBits(
+    {
+      name: "PBKDF2",
+      salt: saltBytes as BufferSource,
+      iterations,
+      hash: "SHA-256",
+    },
+    keyMaterial,
+    256
+  );
+  return bytesToHex(new Uint8Array(derived));
+}
+
+export async function hashPasswordAsync(password: string): Promise<string> {
+  const saltBytes = new Uint8Array(16);
+  globalThis.crypto.getRandomValues(saltBytes);
+  const hashHex = await derivePbkdf2Hex(password, saltBytes, PBKDF2_ITERATIONS);
+  return `pbkdf2:${PBKDF2_ITERATIONS}:${bytesToHex(saltBytes)}:${hashHex}`;
+}
+
+export async function verifyPasswordAsync(password: string, stored: string): Promise<boolean> {
+  if (stored.startsWith("pbkdf2:")) {
+    const parts = stored.split(":");
+    if (parts.length !== 4) return false;
+    const iterations = Number(parts[1]);
+    const saltHex = parts[2];
+    const expectedHex = parts[3];
+    if (!Number.isFinite(iterations) || iterations < 1000 || !saltHex || !expectedHex) {
+      return false;
+    }
+    try {
+      const actualHex = await derivePbkdf2Hex(password, hexToBytes(saltHex), iterations);
+      const a = Buffer.from(actualHex, "hex");
+      const b = Buffer.from(expectedHex, "hex");
+      if (a.length !== b.length) return false;
+      return crypto.timingSafeEqual(a, b);
+    } catch {
+      return false;
+    }
+  }
+  return verifyPassword(password, stored);
+}
+
 export function signSessionToken(payload: {
   uid: string;
   role: UserRole;

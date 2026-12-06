@@ -2,12 +2,12 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { Pool } from "pg";
+import type { Pool } from "pg";
 import { createInitialWorkspace } from "@/lib/seed-data";
 import {
   generateInviteCode,
-  hashPassword,
-  verifyPassword,
+  hashPasswordAsync,
+  verifyPasswordAsync,
 } from "@/lib/server-auth";
 import {
   DEFAULT_SETTINGS,
@@ -17,7 +17,19 @@ import {
   type UserRole,
 } from "@/types/study";
 
-export type ServerDbDriver = "postgres" | "local-file";
+export type ServerDbDriver = "d1" | "postgres" | "local-file";
+
+interface D1PreparedStatementLike {
+  bind(...values: unknown[]): D1PreparedStatementLike;
+  first<T = Record<string, unknown>>(): Promise<T | null>;
+  all<T = Record<string, unknown>>(): Promise<{ results?: T[] }>;
+  run(): Promise<{ success?: boolean }>;
+}
+
+interface D1DatabaseLike {
+  prepare(query: string): D1PreparedStatementLike;
+  batch<T = unknown>(statements: D1PreparedStatementLike[]): Promise<T[]>;
+}
 
 interface StoredUserRow {
   id: string;
@@ -45,10 +57,63 @@ const g = globalThis as unknown as {
   __studyHubPgPool?: Pool;
   __studyHubPgReady?: Promise<void>;
   __studyHubLocalQueue?: Promise<unknown>;
+  __studyHubD1Ready?: WeakSet<object>;
 };
 
 export function getDbDriver(): ServerDbDriver {
   return process.env.DATABASE_URL?.trim() ? "postgres" : "local-file";
+}
+
+async function getD1Database(): Promise<D1DatabaseLike | null> {
+  try {
+    const mod = await import("@opennextjs/cloudflare");
+    const ctx = await mod.getCloudflareContext({ async: true });
+    const env = ctx?.env as unknown as { DB?: D1DatabaseLike } | undefined;
+    if (!env?.DB) return null;
+    if (!g.__studyHubD1Ready) {
+      g.__studyHubD1Ready = new WeakSet<object>();
+    }
+    if (!g.__studyHubD1Ready.has(env.DB)) {
+      await env.DB.batch([
+        env.DB.prepare(
+          `CREATE TABLE IF NOT EXISTS app_users (
+            id TEXT PRIMARY KEY,
+            username TEXT UNIQUE NOT NULL,
+            display_name TEXT NOT NULL,
+            role TEXT NOT NULL,
+            password_hash TEXT NOT NULL,
+            invite_code TEXT UNIQUE NOT NULL,
+            created_at TEXT NOT NULL
+          )`
+        ),
+        env.DB.prepare(
+          `CREATE TABLE IF NOT EXISTS teacher_student_bindings (
+            teacher_id TEXT NOT NULL,
+            student_id TEXT NOT NULL,
+            bound_at TEXT NOT NULL,
+            PRIMARY KEY (teacher_id, student_id)
+          )`
+        ),
+        env.DB.prepare(
+          `CREATE TABLE IF NOT EXISTS student_workspaces (
+            student_id TEXT PRIMARY KEY,
+            payload_json TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          )`
+        ),
+      ]);
+      g.__studyHubD1Ready.add(env.DB);
+    }
+    return env.DB;
+  } catch {
+    return null;
+  }
+}
+
+export async function getDbDriverAsync(): Promise<ServerDbDriver> {
+  const d1 = await getD1Database();
+  if (d1) return "d1";
+  return getDbDriver();
 }
 
 function getLocalDbPath(): string {
@@ -74,7 +139,10 @@ function readLocalDb(): LocalDbFile {
     return {
       users: Array.isArray(parsed.users) ? parsed.users : [],
       bindings: Array.isArray(parsed.bindings) ? parsed.bindings : [],
-      workspaces: parsed.workspaces && typeof parsed.workspaces === "object" ? parsed.workspaces : {},
+      workspaces:
+        parsed.workspaces && typeof parsed.workspaces === "object"
+          ? parsed.workspaces
+          : {},
     };
   } catch {
     return { users: [], bindings: [], workspaces: {} };
@@ -102,9 +170,10 @@ function withLocalWriteLock<T>(fn: (db: LocalDbFile) => T): Promise<T> {
 
 async function getPgPool(): Promise<Pool> {
   if (!g.__studyHubPgPool) {
+    const { Pool: PgPool } = await import("pg");
     const conn = process.env.DATABASE_URL!.trim();
     const needSsl = !/localhost|127\.0\.0\.1/i.test(conn);
-    g.__studyHubPgPool = new Pool({
+    g.__studyHubPgPool = new PgPool({
       connectionString: conn,
       ssl: needSsl ? { rejectUnauthorized: false } : undefined,
       max: 6,
@@ -186,8 +255,45 @@ export async function registerUser(input: {
 
   const nowIso = new Date().toISOString();
   const id = `u-${crypto.randomUUID()}`;
-  const passwordHash = hashPassword(input.password);
-  const inviteCode = generateInviteCode(input.role);
+  const passwordHash = await hashPasswordAsync(input.password);
+  let inviteCode = generateInviteCode(input.role);
+
+  const d1 = await getD1Database();
+  if (d1) {
+    const existing = await d1
+      .prepare(`SELECT id FROM app_users WHERE username = ?`)
+      .bind(username)
+      .first<{ id: string }>();
+    if (existing) {
+      throw new Error("该账号已被注册，请直接登录或换一个账号名");
+    }
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const dup = await d1
+        .prepare(`SELECT id FROM app_users WHERE invite_code = ?`)
+        .bind(inviteCode)
+        .first<{ id: string }>();
+      if (!dup) break;
+      inviteCode = generateInviteCode(input.role);
+    }
+    await d1
+      .prepare(
+        `INSERT INTO app_users (id, username, display_name, role, password_hash, invite_code, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(id, username, displayName, input.role, passwordHash, inviteCode, nowIso)
+      .run();
+    if (input.role === "student") {
+      const initial = sanitizeWorkspaceForCloud(createInitialWorkspace());
+      await d1
+        .prepare(
+          `INSERT INTO student_workspaces (student_id, payload_json, updated_at)
+           VALUES (?, ?, ?) ON CONFLICT (student_id) DO NOTHING`
+        )
+        .bind(id, JSON.stringify(initial), nowIso)
+        .run();
+    }
+    return { id, username, displayName, role: input.role, inviteCode, createdAt: nowIso };
+  }
 
   if (getDbDriver() === "postgres") {
     const pool = await getPgPool();
@@ -247,7 +353,27 @@ export async function authenticateUser(input: {
   const username = input.username.trim().toLowerCase();
   let found: StoredUserRow | undefined;
 
-  if (getDbDriver() === "postgres") {
+  const d1 = await getD1Database();
+  if (d1) {
+    const r = await d1
+      .prepare(
+        `SELECT id, username, display_name, role, password_hash, invite_code, created_at
+         FROM app_users WHERE username = ?`
+      )
+      .bind(username)
+      .first<Record<string, string>>();
+    if (r) {
+      found = {
+        id: r.id,
+        username: r.username,
+        displayName: r.display_name,
+        role: r.role as UserRole,
+        passwordHash: r.password_hash,
+        inviteCode: r.invite_code,
+        createdAt: r.created_at,
+      };
+    }
+  } else if (getDbDriver() === "postgres") {
     const pool = await getPgPool();
     const res = await pool.query(
       `SELECT id, username, display_name, role, password_hash, invite_code, created_at
@@ -271,7 +397,7 @@ export async function authenticateUser(input: {
     found = db.users.find((u) => u.username === username);
   }
 
-  if (!found || !verifyPassword(input.password, found.passwordHash)) {
+  if (!found || !(await verifyPasswordAsync(input.password, found.passwordHash))) {
     throw new Error("账号或密码错误");
   }
   if (input.expectedRole && found.role !== input.expectedRole) {
@@ -285,6 +411,26 @@ export async function authenticateUser(input: {
 }
 
 export async function getUserById(userId: string): Promise<AuthUser | null> {
+  const d1 = await getD1Database();
+  if (d1) {
+    const r = await d1
+      .prepare(
+        `SELECT id, username, display_name, role, password_hash, invite_code, created_at
+         FROM app_users WHERE id = ?`
+      )
+      .bind(userId)
+      .first<Record<string, string>>();
+    if (!r) return null;
+    return {
+      id: r.id,
+      username: r.username,
+      displayName: r.display_name,
+      role: r.role as UserRole,
+      inviteCode: r.invite_code,
+      createdAt: r.created_at,
+    };
+  }
+
   if (getDbDriver() === "postgres") {
     const pool = await getPgPool();
     const res = await pool.query(
@@ -311,7 +457,24 @@ export async function getUserById(userId: string): Promise<AuthUser | null> {
 export async function resetUserInviteCode(userId: string): Promise<string> {
   const user = await getUserById(userId);
   if (!user) throw new Error("用户不存在");
-  const nextCode = generateInviteCode(user.role);
+  let nextCode = generateInviteCode(user.role);
+
+  const d1 = await getD1Database();
+  if (d1) {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const dup = await d1
+        .prepare(`SELECT id FROM app_users WHERE invite_code = ?`)
+        .bind(nextCode)
+        .first<{ id: string }>();
+      if (!dup) break;
+      nextCode = generateInviteCode(user.role);
+    }
+    await d1
+      .prepare(`UPDATE app_users SET invite_code = ? WHERE id = ?`)
+      .bind(nextCode, userId)
+      .run();
+    return nextCode;
+  }
 
   if (getDbDriver() === "postgres") {
     const pool = await getPgPool();
@@ -341,13 +504,51 @@ export async function bindByInviteCode(
   const actor = await getUserById(actorUserId);
   if (!actor) throw new Error("登录状态已过期，请重新登录");
 
+  const d1 = await getD1Database();
+  if (d1) {
+    const target = await d1
+      .prepare(
+        `SELECT id, username, display_name, role FROM app_users WHERE UPPER(invite_code) = ?`
+      )
+      .bind(code)
+      .first<{ id: string; username: string; display_name: string; role: UserRole }>();
+    if (!target) throw new Error("未找到该邀请码对应的用户，请核对后重试");
+    if (target.id === actor.id) throw new Error("不能绑定自己");
+    if (target.role === actor.role) {
+      throw new Error(
+        actor.role === "student"
+          ? "这是另一位同学的邀请码，学生需输入老师的邀请码（T-开头）"
+          : "这是另一位老师的邀请码，老师需输入学生的邀请码（S-开头）"
+      );
+    }
+    const teacherId = actor.role === "teacher" ? actor.id : target.id;
+    const studentId = actor.role === "student" ? actor.id : target.id;
+    const nowIso = new Date().toISOString();
+    await d1
+      .prepare(
+        `INSERT INTO teacher_student_bindings (teacher_id, student_id, bound_at)
+         VALUES (?, ?, ?) ON CONFLICT (teacher_id, student_id) DO NOTHING`
+      )
+      .bind(teacherId, studentId, nowIso)
+      .run();
+    return {
+      id: target.id,
+      username: target.username,
+      displayName: target.display_name,
+      role: target.role,
+      boundAt: nowIso,
+    };
+  }
+
   if (getDbDriver() === "postgres") {
     const pool = await getPgPool();
     const res = await pool.query(
       `SELECT id, username, display_name, role FROM app_users WHERE UPPER(invite_code) = $1`,
       [code]
     );
-    const target = res.rows[0] as { id: string; username: string; display_name: string; role: UserRole } | undefined;
+    const target = res.rows[0] as
+      | { id: string; username: string; display_name: string; role: UserRole }
+      | undefined;
     if (!target) throw new Error("未找到该邀请码对应的用户，请核对后重试");
     if (target.id === actor.id) throw new Error("不能绑定自己");
     if (target.role === actor.role) {
@@ -407,6 +608,15 @@ export async function unbindPair(actorUserId: string, peerUserId: string): Promi
   const teacherId = actor.role === "teacher" ? actor.id : peerUserId;
   const studentId = actor.role === "student" ? actor.id : peerUserId;
 
+  const d1 = await getD1Database();
+  if (d1) {
+    await d1
+      .prepare(`DELETE FROM teacher_student_bindings WHERE teacher_id = ? AND student_id = ?`)
+      .bind(teacherId, studentId)
+      .run();
+    return;
+  }
+
   if (getDbDriver() === "postgres") {
     const pool = await getPgPool();
     await pool.query(
@@ -424,6 +634,63 @@ export async function unbindPair(actorUserId: string, peerUserId: string): Promi
 }
 
 export async function listBoundPeers(userId: string, role: UserRole): Promise<BoundPeer[]> {
+  const d1 = await getD1Database();
+  if (d1) {
+    if (role === "teacher") {
+      const res = await d1
+        .prepare(
+          `SELECT u.id, u.username, u.display_name, u.role, b.bound_at, w.payload_json
+           FROM teacher_student_bindings b
+           JOIN app_users u ON u.id = b.student_id
+           LEFT JOIN student_workspaces w ON w.student_id = u.id
+           WHERE b.teacher_id = ?
+           ORDER BY b.bound_at DESC`
+        )
+        .bind(userId)
+        .all<Record<string, string>>();
+      return (res.results ?? []).map((r) => {
+        let mistakeCount = 0;
+        let pendingReviewCount = 0;
+        if (r.payload_json) {
+          try {
+            const ws = JSON.parse(r.payload_json) as StudyWorkspaceData;
+            mistakeCount = ws.mistakes?.length || 0;
+            pendingReviewCount = ws.mistakes?.filter((m) => !m.teacherReviewed).length || 0;
+          } catch {
+            // ignore
+          }
+        }
+        return {
+          id: r.id,
+          username: r.username,
+          displayName: r.display_name,
+          role: r.role as UserRole,
+          boundAt: r.bound_at,
+          mistakeCount,
+          pendingReviewCount,
+        };
+      });
+    }
+
+    const res = await d1
+      .prepare(
+        `SELECT u.id, u.username, u.display_name, u.role, b.bound_at
+         FROM teacher_student_bindings b
+         JOIN app_users u ON u.id = b.teacher_id
+         WHERE b.student_id = ?
+         ORDER BY b.bound_at DESC`
+      )
+      .bind(userId)
+      .all<Record<string, string>>();
+    return (res.results ?? []).map((r) => ({
+      id: r.id,
+      username: r.username,
+      displayName: r.display_name,
+      role: r.role as UserRole,
+      boundAt: r.bound_at,
+    }));
+  }
+
   if (getDbDriver() === "postgres") {
     const pool = await getPgPool();
     if (role === "teacher") {
@@ -518,6 +785,17 @@ export async function assertTeacherBoundToStudent(
   teacherId: string,
   studentId: string
 ): Promise<boolean> {
+  const d1 = await getD1Database();
+  if (d1) {
+    const row = await d1
+      .prepare(
+        `SELECT 1 AS ok FROM teacher_student_bindings WHERE teacher_id = ? AND student_id = ?`
+      )
+      .bind(teacherId, studentId)
+      .first<{ ok: number }>();
+    return Boolean(row);
+  }
+
   if (getDbDriver() === "postgres") {
     const pool = await getPgPool();
     const res = await pool.query(
@@ -531,6 +809,26 @@ export async function assertTeacherBoundToStudent(
 }
 
 export async function getCloudWorkspace(studentId: string): Promise<StudyWorkspaceData> {
+  const d1 = await getD1Database();
+  if (d1) {
+    const row = await d1
+      .prepare(`SELECT payload_json FROM student_workspaces WHERE student_id = ?`)
+      .bind(studentId)
+      .first<{ payload_json?: string }>();
+    if (row?.payload_json) {
+      return sanitizeWorkspaceForCloud(JSON.parse(row.payload_json) as StudyWorkspaceData);
+    }
+    const fresh = sanitizeWorkspaceForCloud(createInitialWorkspace());
+    await d1
+      .prepare(
+        `INSERT INTO student_workspaces (student_id, payload_json, updated_at)
+         VALUES (?, ?, ?) ON CONFLICT (student_id) DO NOTHING`
+      )
+      .bind(studentId, JSON.stringify(fresh), new Date().toISOString())
+      .run();
+    return fresh;
+  }
+
   if (getDbDriver() === "postgres") {
     const pool = await getPgPool();
     const res = await pool.query(
@@ -568,6 +866,28 @@ export async function saveCloudWorkspace(
 ): Promise<StudyWorkspaceData> {
   const sanitized = sanitizeWorkspaceForCloud(workspace);
   const nowIso = new Date().toISOString();
+
+  const d1 = await getD1Database();
+  if (d1) {
+    let finalPayload = sanitized;
+    if (teacherPartialUpdate) {
+      const cur = await getCloudWorkspace(studentId);
+      finalPayload = {
+        ...cur,
+        mistakes: sanitized.mistakes,
+        practices: sanitized.practices,
+      };
+    }
+    await d1
+      .prepare(
+        `INSERT INTO student_workspaces (student_id, payload_json, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT (student_id) DO UPDATE SET payload_json = excluded.payload_json, updated_at = excluded.updated_at`
+      )
+      .bind(studentId, JSON.stringify(finalPayload), nowIso)
+      .run();
+    return finalPayload;
+  }
 
   if (getDbDriver() === "postgres") {
     const pool = await getPgPool();

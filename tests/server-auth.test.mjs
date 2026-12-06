@@ -3,8 +3,10 @@ import test from "node:test";
 import {
   generateInviteCode,
   hashPassword,
+  hashPasswordAsync,
   signSessionToken,
   verifyPassword,
+  verifyPasswordAsync,
   verifySessionToken,
 } from "../src/lib/server-auth.ts";
 
@@ -13,6 +15,17 @@ test("password hashing & verification works and rejects wrong passwords", () => 
   assert.ok(hash.includes(":"));
   assert.equal(verifyPassword("pass1234", hash), true);
   assert.equal(verifyPassword("wrong", hash), false);
+});
+
+test("async PBKDF2 password hashing works and remains compatible with legacy scrypt", async () => {
+  const hash = await hashPasswordAsync("pass1234");
+  assert.ok(hash.startsWith("pbkdf2:"));
+  assert.equal(await verifyPasswordAsync("pass1234", hash), true);
+  assert.equal(await verifyPasswordAsync("wrong", hash), false);
+
+  const legacy = hashPassword("legacy99");
+  assert.equal(await verifyPasswordAsync("legacy99", legacy), true);
+  assert.equal(await verifyPasswordAsync("wrong", legacy), false);
 });
 
 test("session token signing & verification validates signature and expiration", () => {

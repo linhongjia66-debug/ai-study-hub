@@ -1,8 +1,11 @@
 node_modules/
 .next/
+.open-next/
+.wrangler/
 out/
 .data/
 .env
 .env.local
 .env.*.local
+.dev.vars
 *.log

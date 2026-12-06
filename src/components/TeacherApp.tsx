@@ -179,8 +179,8 @@ export function TeacherApp() {
     void bootstrap();
 
     fetch("/api/ai/test")
-      .then((r) => r.json())
-      .then((info: { serverKeyConfigured?: boolean }) => {
+      .then((r) => r.json() as Promise<{ serverKeyConfigured?: boolean }>)
+      .then((info) => {
         if (active && info.serverKeyConfigured) setHasServerKey(true);
       })
       .catch(() => {});

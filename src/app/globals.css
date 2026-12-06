@@ -739,6 +739,7 @@ textarea {
 .main-content {
   width: 100%;
   max-width: 1120px;
+  min-width: 0;
   margin: 0 auto;
   padding: 12px 24px 56px;
   flex: 1;
@@ -747,18 +748,21 @@ textarea {
 /* Utilities */
 .stack-sm {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   min-width: 0;
 }
 
 .stack-md {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 16px;
   min-width: 0;
 }
 
 .stack-lg {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 20px;
   min-width: 0;
 }
@@ -767,6 +771,7 @@ textarea {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 14px;
+  min-width: 0;
 }
 
 .meta-muted {
@@ -780,6 +785,8 @@ textarea {
   border-radius: var(--radius-lg);
   padding: 18px 18px;
   box-shadow: var(--shadow-card);
+  min-width: 0;
+  max-width: 100%;
 }
 
 .section-head {
@@ -1204,7 +1211,10 @@ textarea {
 .mistake-card,
 .practice-card {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 14px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .mistake-head {
@@ -1251,6 +1261,27 @@ textarea {
   min-width: 0;
   max-width: 100%;
   overflow-x: auto;
+  overflow-wrap: break-word;
+}
+
+.math-md,
+.md-segment {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: break-word;
+  word-break: break-word;
+}
+
+.math-md .katex-display {
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 4px 0;
+}
+
+.math-md .katex {
+  max-width: 100%;
+  white-space: normal;
 }
 
 .mistake-reason-strip {
@@ -1262,6 +1293,9 @@ textarea {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 
 .correction-note-strip {
@@ -1273,6 +1307,9 @@ textarea {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 
 .teacher-note-strip {
@@ -1284,12 +1321,17 @@ textarea {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 
 .mistake-details {
   border-radius: 12px;
   padding: 11px 14px;
   background: var(--bg-surface-elevated);
+  min-width: 0;
+  max-width: 100%;
 }
 
 .mistake-details summary {
@@ -1302,8 +1344,10 @@ textarea {
 .details-body {
   margin-top: 12px;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   font-size: 14.5px;
+  min-width: 0;
 }
 
 .detail-label {

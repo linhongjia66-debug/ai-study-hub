@@ -17,6 +17,12 @@
       "service": "ai-study-hub"
     }
   ],
+  "routes": [
+    {
+      "pattern": "aistudyhub.dpdns.org",
+      "custom_domain": true
+    }
+  ],
   "d1_databases": [
     {
       "binding": "DB",

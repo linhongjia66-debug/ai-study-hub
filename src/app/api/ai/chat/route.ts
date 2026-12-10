@@ -1,6 +1,10 @@
 import { z } from "zod";
 import { buildDemoTutorReply, buildTutorSystemPrompt } from "@/lib/ai-prompts";
-import { resolveAiConfig, translateUpstreamError } from "@/lib/deepseek-client";
+import {
+  normalizeUpstreamPayload,
+  resolveAiConfig,
+  translateUpstreamError,
+} from "@/lib/deepseek-client";
 
 const messageSchema = z.object({
   role: z.enum(["user", "assistant"]),
@@ -82,15 +86,16 @@ export async function POST(req: Request) {
     const selectedModel = keepImageInPayload ? config.visionModel : config.chatModel;
 
     const requestUpstream = (withThinkingDisabled: boolean) => {
-      const payload: Record<string, unknown> = {
+      const basePayload: Record<string, unknown> = {
         model: selectedModel,
         messages: upstreamMessages,
         stream: true,
         max_tokens: 3072,
       };
       if (withThinkingDisabled) {
-        payload.thinking = { type: "disabled" };
+        basePayload.thinking = { type: "disabled" };
       }
+      const payload = normalizeUpstreamPayload(config, basePayload);
       return fetch(`${config.baseUrl}/chat/completions`, {
         method: "POST",
         headers: {

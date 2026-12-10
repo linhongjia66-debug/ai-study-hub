@@ -12,29 +12,74 @@ export function resolveAiConfig(req: Request): ResolvedAiConfig {
   const envKey = (process.env.DEEPSEEK_API_KEY || "").trim();
   const headerKey = (req.headers.get("x-deepseek-key") || "").trim();
 
-  const rawBase =
-    (req.headers.get("x-deepseek-base-url") || "").trim() ||
-    (process.env.DEEPSEEK_BASE_URL || "").trim() ||
-    DEFAULT_SETTINGS.baseUrl;
+  const headerBase = (req.headers.get("x-deepseek-base-url") || "").trim();
+  const envBase = (process.env.DEEPSEEK_BASE_URL || "").trim();
 
-  const baseUrl = rawBase.replace(/\/+$/, "");
-  const visionModel =
-    (req.headers.get("x-deepseek-vision-model") || "").trim() ||
-    (process.env.DEEPSEEK_VISION_MODEL || "").trim() ||
-    DEFAULT_SETTINGS.visionModel;
+  const headerVision = (req.headers.get("x-deepseek-vision-model") || "").trim();
+  const envVision = (process.env.DEEPSEEK_VISION_MODEL || "").trim();
 
-  const chatModel =
-    (req.headers.get("x-deepseek-chat-model") || "").trim() ||
-    (process.env.DEEPSEEK_CHAT_MODEL || "").trim() ||
-    DEFAULT_SETTINGS.chatModel;
+  const headerChat = (req.headers.get("x-deepseek-chat-model") || "").trim();
+  const envChat = (process.env.DEEPSEEK_CHAT_MODEL || "").trim();
 
   if (headerKey) {
-    return { apiKey: headerKey, baseUrl, visionModel, chatModel, source: "header" };
+    return {
+      apiKey: headerKey,
+      baseUrl: (headerBase || envBase || DEFAULT_SETTINGS.baseUrl).replace(/\/+$/, ""),
+      visionModel: headerVision || envVision || DEFAULT_SETTINGS.visionModel,
+      chatModel: headerChat || envChat || DEFAULT_SETTINGS.chatModel,
+      source: "header",
+    };
   }
   if (envKey) {
-    return { apiKey: envKey, baseUrl, visionModel, chatModel, source: "env" };
+    return {
+      apiKey: envKey,
+      baseUrl: (envBase || DEFAULT_SETTINGS.baseUrl).replace(/\/+$/, ""),
+      visionModel: envVision || DEFAULT_SETTINGS.visionModel,
+      chatModel: envChat || DEFAULT_SETTINGS.chatModel,
+      source: "env",
+    };
   }
-  return { apiKey: "", baseUrl, visionModel, chatModel, source: "none" };
+  return {
+    apiKey: "",
+    baseUrl: (headerBase || envBase || DEFAULT_SETTINGS.baseUrl).replace(/\/+$/, ""),
+    visionModel: headerVision || envVision || DEFAULT_SETTINGS.visionModel,
+    chatModel: headerChat || envChat || DEFAULT_SETTINGS.chatModel,
+    source: "none",
+  };
+}
+
+export function isDashScopeConfig(config: ResolvedAiConfig, model?: string): boolean {
+  return (
+    /dashscope(?:-intl)?\.aliyuncs\.com/i.test(config.baseUrl) ||
+    /^qwen/i.test(String(model || ""))
+  );
+}
+
+/**
+ * 适配不同 OpenAI 兼容网关的思考开关参数：
+ * 阿里云百炼（DashScope / Qwen）使用 enable_thinking，且与 json_object 互斥。
+ */
+export function normalizeUpstreamPayload(
+  config: ResolvedAiConfig,
+  payload: Record<string, unknown>
+): Record<string, unknown> {
+  const next: Record<string, unknown> = { ...payload };
+  const model = typeof next.model === "string" ? next.model : "";
+  if (!isDashScopeConfig(config, model)) {
+    return next;
+  }
+
+  const thinkingObj = next.thinking as { type?: string } | undefined;
+  if (thinkingObj) {
+    delete next.thinking;
+    next.enable_thinking = thinkingObj.type !== "disabled";
+  }
+
+  // 百炼在 enable_thinking: true 时不支持 response_format: json_object
+  if (next.enable_thinking === true && "response_format" in next) {
+    delete next.response_format;
+  }
+  return next;
 }
 
 export function translateUpstreamError(status: number, detail?: string): string {
@@ -118,14 +163,16 @@ export async function callDeepSeekJson(
   payload: Record<string, unknown>,
   timeoutMs = 75000
 ): Promise<{ content: string; usage?: Record<string, number> }> {
-  let attempt = await postChatCompletion(config, payload, timeoutMs);
+  const normalizedPayload = normalizeUpstreamPayload(config, payload);
+  let attempt = await postChatCompletion(config, normalizedPayload, timeoutMs);
 
-  // 兼容部分推理模型或第三方中转站不支持 response_format / thinking / temperature 的情况
+  // 兼容部分推理模型或第三方中转站/百炼不支持 response_format / thinking / enable_thinking / temperature 的情况
   if (!attempt.ok && attempt.status === 400) {
-    const fallbackPayload: Record<string, unknown> = { ...payload };
+    const fallbackPayload: Record<string, unknown> = { ...normalizedPayload };
     let changed = false;
-    if (/thinking/i.test(attempt.errDetail) && "thinking" in fallbackPayload) {
+    if (/thinking/i.test(attempt.errDetail) && ("thinking" in fallbackPayload || "enable_thinking" in fallbackPayload)) {
       delete fallbackPayload.thinking;
+      delete fallbackPayload.enable_thinking;
       changed = true;
     }
     if (/response_format|json_object/i.test(attempt.errDetail) && "response_format" in fallbackPayload) {
@@ -136,8 +183,14 @@ export async function callDeepSeekJson(
       delete fallbackPayload.temperature;
       changed = true;
     }
-    if (!changed && ("thinking" in fallbackPayload || "response_format" in fallbackPayload)) {
+    if (
+      !changed &&
+      ("thinking" in fallbackPayload ||
+        "enable_thinking" in fallbackPayload ||
+        "response_format" in fallbackPayload)
+    ) {
       delete fallbackPayload.thinking;
+      delete fallbackPayload.enable_thinking;
       delete fallbackPayload.response_format;
       changed = true;
     }
@@ -154,7 +207,7 @@ export async function callDeepSeekJson(
   ) {
     const fastFallback = await postChatCompletion(
       config,
-      { ...payload, thinking: { type: "disabled" } },
+      normalizeUpstreamPayload(config, { ...payload, thinking: { type: "disabled" } }),
       Math.min(timeoutMs, 60000)
     );
     if (fastFallback.ok && fastFallback.content && !fastFallback.reasoningOnly) {

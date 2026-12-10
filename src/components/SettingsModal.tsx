@@ -77,8 +77,10 @@ export function SettingsModal({
         <div className="ios-sheet-handle" aria-hidden="true" />
         <div className="modal-head">
           <div>
-            <h2>DeepSeek 接入与数据备份</h2>
-            <p className="meta-muted">一套 DeepSeek API Key 即可同时驱动视觉识卷、出题与双模式问答</p>
+            <h2>AI 模型接入与数据备份</h2>
+            <p className="meta-muted">
+              支持阿里云百炼通义千问（推荐省钱）、DeepSeek 及任意 OpenAI 兼容接口
+            </p>
           </div>
           <button type="button" className="icon-btn" aria-label="关闭" onClick={onClose}>
             <X size={20} />
@@ -87,12 +89,48 @@ export function SettingsModal({
 
         {hasServerKey && (
           <div className="alert ok">
-            服务端环境变量已配置 DeepSeek API Key；下方留空即可直接使用服务端密钥。
+            服务端环境变量已配置默认 AI 密钥；下方 API Key 留空即可直接使用服务端默认模型。
           </div>
         )}
 
+        <div className="field">
+          <span>一键填入常用模型预设（填入后只需粘贴对应的 API Key）</span>
+          <div className="row-actions" style={{ flexWrap: "wrap" }}>
+            <button
+              type="button"
+              className="btn-ghost sm"
+              onClick={() => {
+                setForm((f) => ({
+                  ...f,
+                  baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                  visionModel: "qwen-vl-max",
+                  chatModel: "qwen-plus",
+                }));
+                setTestResult(null);
+              }}
+            >
+              阿里云百炼 · 通义千问（推荐）
+            </button>
+            <button
+              type="button"
+              className="btn-secondary sm"
+              onClick={() => {
+                setForm((f) => ({
+                  ...f,
+                  baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                  visionModel: "qwen-vl-plus",
+                  chatModel: "qwen-turbo",
+                }));
+                setTestResult(null);
+              }}
+            >
+              通义千问 · 极速超省版
+            </button>
+          </div>
+        </div>
+
         <label className="field">
-          <span>DeepSeek API Key（留空则使用服务端密钥或无 Key 演示模式）</span>
+          <span>API Key（留空则使用服务端默认密钥或无 Key 演示模式）</span>
           <input
             type="password"
             autoComplete="off"
@@ -138,7 +176,7 @@ export function SettingsModal({
         <div className="row-actions" style={{ justifyContent: "space-between", flexWrap: "wrap" }}>
           <button type="button" className="btn-secondary" disabled={testing} onClick={runTest}>
             {testing ? <LoaderCircle size={16} className="spin" /> : <KeyRound size={16} />}
-            测试 DeepSeek 连接
+            测试接口连接
           </button>
           <button
             type="button"

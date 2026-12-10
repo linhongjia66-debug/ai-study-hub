@@ -89,7 +89,23 @@ export function SettingsModal({
 
         {hasServerKey && (
           <div className="alert ok">
-            服务端环境变量已配置默认 AI 密钥；下方 API Key 留空即可直接使用服务端默认模型。
+            <div>
+              服务端已配置默认通义千问密钥；下方 API Key 留空保存即可直接使用（免个人充值）。
+            </div>
+            {form.apiKey && (
+              <div style={{ marginTop: 8 }}>
+                <button
+                  type="button"
+                  className="btn-secondary sm"
+                  onClick={() => {
+                    setForm((f) => ({ ...f, apiKey: "" }));
+                    setTestResult(null);
+                  }}
+                >
+                  清空本地旧 Key，改用服务端默认千问
+                </button>
+              </div>
+            )}
           </div>
         )}
 
@@ -103,7 +119,7 @@ export function SettingsModal({
                 setForm((f) => ({
                   ...f,
                   baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
-                  visionModel: "qwen-vl-max",
+                  visionModel: "qwen3-vl-plus",
                   chatModel: "qwen-plus",
                 }));
                 setTestResult(null);
@@ -118,8 +134,8 @@ export function SettingsModal({
                 setForm((f) => ({
                   ...f,
                   baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
-                  visionModel: "qwen-vl-plus",
-                  chatModel: "qwen-turbo",
+                  visionModel: "qwen3.8-flash",
+                  chatModel: "qwen3.8-flash",
                 }));
                 setTestResult(null);
               }}

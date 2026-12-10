@@ -372,6 +372,28 @@ export function parseAliyunPaperCutData(
   return regions;
 }
 
+const SUBJECT_TO_ALIYUN: Record<string, string> = {
+  物理: "Physics",
+  数学: "Math",
+  化学: "Chemistry",
+  生物: "Biology",
+  英语: "English",
+  语文: "Chinese",
+  历史: "History",
+  地理: "Geography",
+  政治: "Politics",
+};
+
+export function mapSubjectToAliyun(subject?: string): string {
+  const s = (subject || "").trim();
+  if (!s || s === "自动识别" || s === "其他") return "default";
+  if (SUBJECT_TO_ALIYUN[s]) return SUBJECT_TO_ALIYUN[s];
+  if (/^(default|Math|Chinese|English|Physics|Chemistry|Biology|History|Geography|Politics)$/.test(s)) {
+    return s;
+  }
+  return "default";
+}
+
 /**
  * 调用阿里云读光 OCR「试卷切题识别」（RecognizeEduPaperCut）
  */
@@ -390,10 +412,8 @@ export async function callAliyunEduPaperCut(
     CutType: options?.cutType || "question",
     ImageType: options?.imageType || "photo",
     OutputOricoord: "true",
+    Subject: mapSubjectToAliyun(options?.subject),
   };
-  if (options?.subject && options.subject !== "自动识别") {
-    query.Subject = options.subject;
-  }
 
   const { url, headers } = buildAliyunV3Headers({
     accessKeyId: config.accessKeyId,

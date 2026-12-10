@@ -3,9 +3,19 @@ import crypto from "node:crypto";
 import test from "node:test";
 import {
   buildAliyunV3Headers,
+  mapSubjectToAliyun,
   parseAliyunPaperCutData,
   percentEncode,
 } from "../src/lib/aliyun-ocr.ts";
+
+test("mapSubjectToAliyun maps Chinese subject names to valid Aliyun OCR enums", () => {
+  assert.equal(mapSubjectToAliyun("物理"), "Physics");
+  assert.equal(mapSubjectToAliyun("数学"), "Math");
+  assert.equal(mapSubjectToAliyun("英语"), "English");
+  assert.equal(mapSubjectToAliyun("自动识别"), "default");
+  assert.equal(mapSubjectToAliyun("其他"), "default");
+  assert.equal(mapSubjectToAliyun(undefined), "default");
+});
 
 test("buildAliyunV3Headers generates valid ACS3-HMAC-SHA256 headers and signature", () => {
   const body = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);

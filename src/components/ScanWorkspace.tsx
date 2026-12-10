@@ -231,8 +231,8 @@ export function ScanWorkspace({
     setScanNotice("");
     setWholePageCandidates([]);
     try {
-      // 1152px 兼顾阿里云读光 OCR 像素级切题精度与视觉模型降本
-      const detectImageUrl = await downscaleImageDataUrl(targetDataUrl, 1152, 0.8);
+      // 阿里云读光 OCR 按张计费，传 1440px 高清图可显著提升小字与密集习题切题准确率
+      const detectImageUrl = await downscaleImageDataUrl(targetDataUrl, 1440, 0.84);
       const res = await fetch("/api/ai/detect", {
         method: "POST",
         headers: buildAiRequestHeaders(settings),

@@ -57,7 +57,15 @@ async function postChatCompletion(
   config: ResolvedAiConfig,
   payload: Record<string, unknown>,
   timeoutMs: number
-): Promise<{ ok: boolean; status: number; errDetail: string; content?: string; usage?: Record<string, number> }> {
+): Promise<{
+  ok: boolean;
+  status: number;
+  errDetail: string;
+  content?: string;
+  reasoningOnly?: boolean;
+  finishReason?: string;
+  usage?: Record<string, number>;
+}> {
   const res = await fetch(`${config.baseUrl}/chat/completions`, {
     method: "POST",
     headers: {
@@ -83,17 +91,26 @@ async function postChatCompletion(
   }
 
   const data = (await res.json()) as {
-    choices?: { message?: { content?: string; reasoning_content?: string } }[];
+    choices?: {
+      finish_reason?: string;
+      message?: { content?: string; reasoning_content?: string };
+    }[];
     usage?: Record<string, number>;
   };
-  const msg = data.choices?.[0]?.message;
-  const content =
-    typeof msg?.content === "string" && msg.content.trim()
-      ? msg.content
-      : typeof msg?.reasoning_content === "string" && msg.reasoning_content.trim()
-        ? msg.reasoning_content
-        : "";
-  return { ok: true, status: res.status, errDetail: "", content, usage: data.usage };
+  const choice = data.choices?.[0];
+  const msg = choice?.message;
+  const rawContent = typeof msg?.content === "string" ? msg.content.trim() : "";
+  const rawReasoning = typeof msg?.reasoning_content === "string" ? msg.reasoning_content.trim() : "";
+  const content = rawContent || rawReasoning;
+  return {
+    ok: true,
+    status: res.status,
+    errDetail: "",
+    content,
+    reasoningOnly: !rawContent && Boolean(rawReasoning),
+    finishReason: choice?.finish_reason,
+    usage: data.usage,
+  };
 }
 
 export async function callDeepSeekJson(
@@ -126,6 +143,22 @@ export async function callDeepSeekJson(
     }
     if (changed) {
       attempt = await postChatCompletion(config, fallbackPayload, timeoutMs);
+    }
+  }
+
+  // 若推理模型把 token 全耗在 reasoning_content 导致 content 为空且未产出结构化 JSON，关闭思考快速重试一次
+  if (
+    attempt.ok &&
+    attempt.reasoningOnly &&
+    (!attempt.content || !/"(?:items|regions|questions|isCorrect)"\s*:/.test(attempt.content))
+  ) {
+    const fastFallback = await postChatCompletion(
+      config,
+      { ...payload, thinking: { type: "disabled" } },
+      Math.min(timeoutMs, 60000)
+    );
+    if (fastFallback.ok && fastFallback.content && !fastFallback.reasoningOnly) {
+      attempt = fastFallback;
     }
   }
 

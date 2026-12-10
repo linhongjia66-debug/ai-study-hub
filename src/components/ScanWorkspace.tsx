@@ -918,6 +918,16 @@ export function ScanWorkspace({
                     重试本题
                   </button>
                 )}
+                {!activeRegion && !isWholeMode && !detecting && regions.length === 0 && imageDataUrl && (
+                  <button
+                    type="button"
+                    className="btn-secondary sm"
+                    style={{ flexShrink: 0 }}
+                    onClick={() => void runDetectRegions(imageDataUrl)}
+                  >
+                    重新切题
+                  </button>
+                )}
               </div>
             )}
             {scanNotice && !visibleError && <div className="alert info">{scanNotice}</div>}

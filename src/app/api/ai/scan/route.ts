@@ -128,7 +128,7 @@ export async function POST(req: Request) {
           },
         ],
         response_format: { type: "json_object" },
-        max_tokens: 8192,
+        max_tokens: 16384,
       },
       110000
     );

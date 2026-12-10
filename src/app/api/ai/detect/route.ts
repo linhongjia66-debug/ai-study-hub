@@ -84,9 +84,10 @@ export async function POST(req: Request) {
           },
         ],
         response_format: { type: "json_object" },
+        thinking: { type: "disabled" },
         max_tokens: 4096,
       },
-      90000
+      60000
     );
 
     const parsed = extractJsonPayload<{ regions?: unknown[] } | unknown[]>(content);

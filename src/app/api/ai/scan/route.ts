@@ -24,6 +24,7 @@ const reqSchema = z.object({
     ])
     .default("black_answer_red_correction"),
   regionId: z.string().optional(),
+  ocrText: z.string().max(4000).optional(),
   solveMode: z.enum(["fast", "deep"]).default("fast"),
 });
 
@@ -78,6 +79,9 @@ export async function POST(req: Request) {
         : body.scanScope === "wrong_only"
           ? "请识别这张作业/试卷照片中的错题、订正题或未完成题（跳过已打勾做对的题；先分步推导验算再定答案），按 JSON 格式输出。"
           : "请识别这张作业/试卷照片中的所有完整题目（先分步推导验算再定答案），按 JSON 格式输出。",
+      body.ocrText?.trim()
+        ? `【读光 OCR 预识别文字（供核对数字/指数，若与图片不符以图片为准）】\n${body.ocrText.trim()}`
+        : "",
       body.extraNote ? `用户筛选/补充要求（务必严格遵守）：${body.extraNote}` : "",
     ]
       .filter(Boolean)

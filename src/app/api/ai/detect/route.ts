@@ -5,6 +5,7 @@ import {
   extractJsonPayload,
   normalizeSubject,
 } from "@/lib/ai-prompts";
+import { callAliyunEduPaperCut, resolveAliyunOcrConfig } from "@/lib/aliyun-ocr";
 import { callDeepSeekJson, resolveAiConfig } from "@/lib/deepseek-client";
 import {
   consolidateDetectedRegions,
@@ -22,6 +23,7 @@ const reqSchema = z.object({
       "no_color_distinction",
     ])
     .default("black_answer_red_correction"),
+  subjectHint: z.string().optional(),
 });
 
 const rawRegionSchema = z.object({
@@ -49,12 +51,41 @@ export async function POST(req: Request) {
   try {
     const body = reqSchema.parse(await req.json());
     const config = resolveAiConfig(req);
+    const aliyunConfig = resolveAliyunOcrConfig(req);
+
+    // 1. 优先走阿里云读光 OCR「试卷切题识别」（像素级精准框 + 自带题干 OCR，免花视觉大模型切题费）
+    let aliyunFallbackNote = "";
+    if (aliyunConfig) {
+      try {
+        const aliRes = await callAliyunEduPaperCut(aliyunConfig, body.imageDataUrl, {
+          cutType: "question",
+          imageType: "photo",
+          subject: body.subjectHint,
+        });
+        if (aliRes.regions.length > 0) {
+          return NextResponse.json({
+            demo: false,
+            detector: "aliyun_ocr",
+            model: "aliyun-duguang-edu-paper-cut",
+            notice: `已由阿里云读光 OCR 精准切出 ${aliRes.regions.length} 道题（点任意题号按需解析）`,
+            regions: aliRes.regions,
+          });
+        }
+        aliyunFallbackNote = "阿里云读光 OCR 未在画面中识别出题目框，已自动改用视觉模型切题。";
+      } catch (aliErr) {
+        const errMsg = aliErr instanceof Error ? aliErr.message : "调用失败";
+        aliyunFallbackNote = `阿里云切题暂不可用（${errMsg.slice(0, 60)}），已自动回退视觉模型切题。`;
+      }
+    }
 
     if (!config.apiKey) {
       return NextResponse.json({
         demo: true,
+        detector: "demo",
         model: "demo-detector",
-        notice: "演示模式：已自动切出示例作业的 2 道题目框，点击任意题框可秒看解析。",
+        notice:
+          aliyunFallbackNote ||
+          "演示模式：已自动切出示例作业的 2 道题目框，点击任意题框可秒看解析。",
         regions: DEMO_DETECTED_REGIONS,
       });
     }
@@ -112,6 +143,7 @@ export async function POST(req: Request) {
           hasRedMark: d.hasRedMark ?? (statusGuess === "wrong" || statusGuess === "corrected"),
           hasOptions: d.hasOptions,
           hasDiagram: d.hasDiagram,
+          source: "vision_llm",
         };
       })
       .filter((x): x is DetectedQuestionRegion => x !== null);
@@ -125,7 +157,9 @@ export async function POST(req: Request) {
 
     return NextResponse.json({
       demo: false,
+      detector: "vision_llm",
       model: config.visionModel,
+      notice: aliyunFallbackNote || undefined,
       regions: safelyExpanded,
     });
   } catch (err) {

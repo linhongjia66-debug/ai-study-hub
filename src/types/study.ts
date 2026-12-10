@@ -49,6 +49,8 @@ export interface DetectedQuestionRegion {
   hasOptions?: boolean;
   hasDiagram?: boolean;
   isManual?: boolean;
+  ocrText?: string;
+  source?: "aliyun_ocr" | "vision_llm" | "manual";
 }
 
 export interface MistakeItem {

@@ -231,14 +231,15 @@ export function ScanWorkspace({
     setScanNotice("");
     setWholePageCandidates([]);
     try {
-      // 切题阶段发 960px 轻图即可定位准确，大幅节省视觉输入 token
-      const detectImageUrl = await downscaleImageDataUrl(targetDataUrl, 960, 0.72);
+      // 1152px 兼顾阿里云读光 OCR 像素级切题精度与视觉模型降本
+      const detectImageUrl = await downscaleImageDataUrl(targetDataUrl, 1152, 0.8);
       const res = await fetch("/api/ai/detect", {
         method: "POST",
         headers: buildAiRequestHeaders(settings),
         body: JSON.stringify({
           imageDataUrl: detectImageUrl,
           penConvention: overridePen || penConvention,
+          subjectHint,
         }),
       });
       const data = (await res.json()) as {
@@ -399,6 +400,7 @@ export function ScanWorkspace({
           scanScope: "cropped_focus",
           penConvention,
           regionId: region.id,
+          ocrText: region.ocrText,
           solveMode: effectiveMode,
         }),
       });

@@ -1270,6 +1270,12 @@ textarea {
   max-width: 100%;
   overflow-wrap: break-word;
   word-break: break-word;
+  line-break: strict;
+}
+
+.math-md .katex-punct-group {
+  display: inline;
+  white-space: nowrap;
 }
 
 .math-md .katex-display {

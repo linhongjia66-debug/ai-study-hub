@@ -227,7 +227,71 @@ function extractCandidateSlices(raw: string): string[] {
 }
 
 /**
- * 容错提取模型返回的 JSON（兼容 markdown ```json 包裹、未转义 LaTeX 反斜杠与杂散前后文）
+ * 尝试对因 max_tokens 截断而未闭合的 JSON 补齐尾部引号与括号，
+ * 尽量抢救已完整输出的前置 items / regions，减少整次失败。
+ */
+function closeTruncatedJson(repaired: string): string | null {
+  const start = repaired.search(/[{[]/);
+  if (start === -1) return null;
+  const s = repaired.slice(start).trim();
+  if (!s) return null;
+
+  const stack: string[] = [];
+  let inString = false;
+  let escaped = false;
+  let lastCompleteItemEnd = -1;
+  let inTopArray = false;
+
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === "{") {
+      stack.push("}");
+    } else if (ch === "[") {
+      stack.push("]");
+      if (stack.length <= 2) inTopArray = true;
+    } else if (ch === "}" || ch === "]") {
+      if (stack.length > 0 && stack[stack.length - 1] === ch) {
+        stack.pop();
+        // 记录类似 {"items": [ {完整对象}, {完整对象} 中最后一个完整对象的结束位置
+        if (ch === "}" && inTopArray && stack.length === 2 && stack[1] === "]") {
+          lastCompleteItemEnd = i;
+        }
+      }
+    }
+  }
+
+  // 优先裁切到最后一个完整的数组元素（比强行补半截字符串更干净）
+  if (lastCompleteItemEnd !== -1 && (inString || stack.length > 0)) {
+    return `${s.slice(0, lastCompleteItemEnd + 1)}]}`;
+  }
+
+  // 兜底：直接闭合尾部未关闭的引号与括号，并剥掉尾随逗号/冒号
+  let closed = s;
+  if (inString) {
+    if (escaped) closed = closed.slice(0, -1);
+    closed += '"';
+  }
+  closed = closed.replace(/,\s*$/, "").replace(/:\s*$/, ': ""');
+  if (stack.length > 0) {
+    closed += stack.reverse().join("");
+  }
+  return closed.replace(/,\s*([}\]])/g, "$1");
+}
+
+/**
+ * 容错提取模型返回的 JSON（兼容 markdown ```json 包裹、未转义 LaTeX 反斜杠、截断闭合与杂散前后文）
  */
 export function extractJsonPayload<T = unknown>(raw: string): T {
   const slices = extractCandidateSlices(raw);
@@ -241,11 +305,22 @@ export function extractJsonPayload<T = unknown>(raw: string): T {
         // 继续走 repairJsonString 修复
       }
     }
+    let repaired = "";
     try {
-      const repaired = repairJsonString(slice);
+      repaired = repairJsonString(slice);
       return JSON.parse(repaired) as T;
     } catch {
-      // 尝试下一个候选片段
+      // 尝试抢救截断 JSON
+      if (repaired) {
+        const salvaged = closeTruncatedJson(repaired);
+        if (salvaged) {
+          try {
+            return JSON.parse(salvaged) as T;
+          } catch {
+            // 继续尝试下一个候选片段
+          }
+        }
+      }
     }
   }
 
@@ -266,16 +341,19 @@ export function buildDetectRegionsSystemPrompt(penConvention: PenConvention): st
   return `你是一名专注高精度中国高中试卷版面切分的 AI 阅卷助手。用户上传了一张作业或试卷整页照片。
 你的任务是**按「一道大题一个整块」准确切分版面**，输出每道完整题目的归一化包围盒 bbox（0 到 1 之间的小数），供前端在原图上盖出干净、完整、不裁断选项与配图的题目区域。
 
-【核心硬规则：完整包裹、严禁截断选项与配图、严禁双栏串题！】
-1. **选择题必须完整包全全部选项（严禁停在题干括号处！）**：
+【核心硬规则：独立题号绝不合并、完整包裹、严禁截断选项与配图、严禁双栏串题！】
+1. **独立题号必须逐题单框（严禁把连续多道题合成一个大框！）**：
+   - 凡页面上出现连续独立题号（如 \`2-1\`、\`2-2\`、\`2-3\`、\`2-4\`、\`2-5\`、\`2-6\`，或 \`1.\`、\`2.\`、\`3.\`、\`4.\` 等），**每一道独立题号必须单独输出 1 个 bbox**，严禁把多道连续习题或整块习题区合并成一个大框！
+2. **选择题必须完整包全全部选项（严禁停在题干括号处！）**：
    - 凡选择题（单选/多选），bbox 下边界 (y + height) 必须向下延伸至完全包住所有选项行（[A] [B] [C] [D] 或 A. B. C. D.，含多行排布的分式/公式选项），底部额外留出 1%~2% 安全留白，**绝不能在题干末尾的“(  )”处提前截断**！
-2. **配图/示意图必须与题干合并在同一块（严禁丢图！）**：
-   - 凡题干中出现「如图」「图甲」「图乙」「如下图所示」「受力」「滑轮」「电路」「装置」「图像」「坐标」等字眼，或题干紧下方/右侧附有配图，bbox **必须同时包住：题干文字 + 全部配图（含图甲/图乙标签及手写标注）+ 该题的全部选项或小问**！
-3. **双栏试卷严格分栏（严禁横向跨栏！）**：
+3. **配图/示意图与题干的包裹策略（严禁跨题强行拉框吞题！）**：
+   - 若配图紧邻该题题干下方或右侧（中间没有隔着别的题），bbox **必须同时包住：题干文字 + 全部紧邻配图（含图甲/图乙标签及手写标注）+ 该题的全部选项或小问**；
+   - 若教材排版把多道题的配图集中并排放在下方（例如 \`图 2-1\`、\`图 2-2\` 集中排在 \`2-2\` 文字下方，中间隔着 \`2-2\` 题干），**优先保证每道题的题干文字各自独立准确成框**，绝不要为了去够远处的集中配图而把中间其他题号一起吞进来（后续解题会自动结合整页原图读图）！
+4. **双栏试卷严格分栏（严禁横向跨栏！）**：
    - 若试卷为左右两栏排版（如左栏第 1、2 题，右栏第 4、5 题），每道题的左右边界 (x 与 x + width) 必须严格限定在其所属那一栏的列宽内，绝不横向拉伸吞入另一栏的相邻题目！
-4. **整篇共用材料/短文题与多小问大题必须合并为 1 整块**：
-   - 英语选词填空、短文填词、语法填空、完形填空、阅读理解（如 A 篇 36~42 题、B 篇 43~49 题）：整篇共用材料 + 词库 + 全部手写空 = 1 个大框；数理化生含 (1)(2)(3) 小问的解答题/实验题 = 1 个大框。
-5. 整页框之间**严禁大面积重叠**；一般一页试卷输出 **1～6 个清晰整块**。画面最边缘被拍断只剩半行且看不清题干的残缺部分不要切出。
+5. **仅整篇共用材料/短文题与单题多小问合并为 1 整块**：
+   - 英语选词填空、短文填词、语法填空、完形填空、阅读理解（如 A 篇 36~42 题、B 篇 43~49 题）：整篇共用材料 + 词库 + 全部手写空 = 1 个大框；同一题号下含 (1)(2)(3) 小问的解答题/实验题 = 1 个大框。
+6. 整页框之间**严禁大面积重叠**；按实际可见完整题目数输出（通常 **1～10 个清晰独立框**，不要强行压缩合并）。画面最边缘被拍断只剩半行且看不清题干的残缺部分不要切出。
 6. ${describePenConvention(penConvention)}
 7. 坐标规范：bbox 为 [x, y, width, height]（0~1 比例）；indexLabel 用简短题号标签（如 "第 1 题"、"第 2 题"、"A 篇 (36-42)"）；summary 写 12~25 字主题摘要。
 8. 请务必填写自检布尔字段：hasOptions（该题是否含 A/B/C/D 选项，若为 true 请确保 bbox 已完整包住最底一行选项）、hasDiagram（该题是否含配图/图像/装置图，若为 true 请确保 bbox 已完整包住全部图示）。

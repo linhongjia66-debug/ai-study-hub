@@ -179,3 +179,29 @@ test("expandRegionBoxesSafely pads option rows without crossing columns and exte
   assert.ok(q2.bbox.y + q2.bbox.height >= 0.8);
   assert.ok(q2.bbox.x + q2.bbox.width < q4.bbox.x);
 });
+
+test("consolidateDetectedRegions never snowball-merges compact numbered physics/math textbook problems", () => {
+  // 复刻《理论力学》教材紧凑单栏习题 2-1 ~ 2-6（每题高度 0.06~0.09、行距极窄）
+  const compactTextbook = [
+    { id: "t1", indexLabel: "2-1", bbox: { x: 0.2, y: 0.35, width: 0.66, height: 0.07 }, summary: "2-1 圆环受三条绳索拉力求合力", subject: "物理", statusGuess: "unanswered", hasRedMark: false },
+    { id: "t2", indexLabel: "2-2", bbox: { x: 0.2, y: 0.428, width: 0.66, height: 0.075 }, summary: "2-2 支架滑轮平衡求杆受力", subject: "物理", statusGuess: "unanswered", hasRedMark: false },
+    { id: "t3", indexLabel: "2-3", bbox: { x: 0.2, y: 0.59, width: 0.66, height: 0.065 }, summary: "2-3 火箭匀速直线运动求空气动力", subject: "物理", statusGuess: "unanswered", hasRedMark: false },
+    { id: "t4", indexLabel: "2-4", bbox: { x: 0.2, y: 0.662, width: 0.66, height: 0.055 }, summary: "2-4 钢架支座约束力", subject: "物理", statusGuess: "unanswered", hasRedMark: false },
+    { id: "t5", indexLabel: "2-5", bbox: { x: 0.2, y: 0.725, width: 0.66, height: 0.068 }, summary: "2-5 输电线垂曲线中点与两端拉力", subject: "物理", statusGuess: "unanswered", hasRedMark: false },
+    { id: "t6", indexLabel: "2-6", bbox: { x: 0.2, y: 0.80, width: 0.66, height: 0.07 }, summary: "2-6 拔桩装置受力", subject: "物理", statusGuess: "unanswered", hasRedMark: false },
+  ];
+
+  const merged = consolidateDetectedRegions(compactTextbook);
+  assert.equal(merged.length, 6);
+  assert.deepEqual(
+    merged.map((r) => r.indexLabel),
+    ["2-1", "2-2", "2-3", "2-4", "2-5", "2-6"]
+  );
+});
+
+test("extractJsonPayload salvages truncated multi-item JSON responses cleanly", () => {
+  const truncated = `{"items":[{"subject":"物理","topic":"力的合成","stem":"2-1 求合力","analysis":"分步计算","correctAnswer":"5.00 kN","isWrong":true},{"subject":"物理","topic":"平衡","stem":"2-2 还没说完就被截断`;
+  const parsed = extractJsonPayload(truncated);
+  assert.equal(parsed.items.length, 1);
+  assert.equal(parsed.items[0].correctAnswer, "5.00 kN");
+});

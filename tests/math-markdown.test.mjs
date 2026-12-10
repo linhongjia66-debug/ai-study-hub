@@ -67,3 +67,15 @@ test("evalMathExpr evaluates quadratic and trigonometric formulas safely", () =>
   assert.ok(Math.abs((evalMathExpr("sin(pi/2) + 1", 0) ?? 0) - 2) < 1e-9);
   assert.equal(evalMathExpr("alert(1)", 1), null);
 });
+
+test("renderMathMarkdown keeps trailing punctuation attached to inline KaTeX formulas", () => {
+  const html = renderMathMarkdown(
+    "合力约 $5.00\\,\\text{kN}$)，分别为 $2000\\,\\text{N}$、$2500\\,\\text{N}$：根式 $R=\\sqrt{(-3915.1)^2+(-3107.0)^2}$。"
+  );
+  assert.ok(html.includes('<span class="katex-punct-group">'));
+  assert.ok(html.includes(")</span>"));
+  assert.ok(html.includes("、</span>"));
+  assert.ok(html.includes("：</span>"));
+  // 带 \sqrt 的长公式不强行包裹 nowrap，改用 word joiner 避免撑破窄屏
+  assert.ok(html.includes("\u2060。"));
+});

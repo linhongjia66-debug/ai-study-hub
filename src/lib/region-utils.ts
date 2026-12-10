@@ -51,6 +51,27 @@ function unionBox(a: NormalizedBox, b: NormalizedBox): NormalizedBox {
   };
 }
 
+const ENGLISH_FRAGMENT_HINT_RE = /空|填词|选词|完形|短文|语法填空|阅读|篇/i;
+
+function extractStandaloneQuestionKey(r: DetectedQuestionRegion): string {
+  const label = (r.indexLabel || "").trim();
+  const summary = (r.summary || "").trim();
+  // 匹配类似 "2-1"、"2-2"、"第 1 题"、"第2题"、"13."、"20." 等独立题号
+  const dashMatch = label.match(/\b(\d+\s*[-－—–]\s*\d+)\b/) || summary.match(/^(\d+\s*[-－—–]\s*\d+)\b/);
+  if (dashMatch) {
+    return dashMatch[1].replace(/\s+/g, "").replace(/[－—–]/g, "-");
+  }
+  const zhMatch = label.match(/第\s*(\d+)\s*题/);
+  if (zhMatch) {
+    return `q:${zhMatch[1]}`;
+  }
+  const numDotMatch = label.match(/^(\d+)\s*[.、．)]?$/) || summary.match(/^(\d+)\s*[.、．)]/);
+  if (numDotMatch) {
+    return `n:${numDotMatch[1]}`;
+  }
+  return "";
+}
+
 function shouldMergeBoxes(
   a: DetectedQuestionRegion,
   b: DetectedQuestionRegion
@@ -65,19 +86,37 @@ function shouldMergeBoxes(
   const minArea = Math.min(boxArea(a.bbox), boxArea(b.bbox));
   const unionArea = boxArea(a.bbox) + boxArea(b.bbox) - inter;
 
-  // 1. 明显重叠或一方被另一方包含 >= 32%
-  if (minArea > 0 && (inter / minArea >= 0.32 || (unionArea > 0 && inter / unionArea > 0.16))) {
+  const keyA = extractStandaloneQuestionKey(a);
+  const keyB = extractStandaloneQuestionKey(b);
+  const hasDistinctStandaloneNumbers = Boolean(keyA && keyB && keyA !== keyB);
+
+  // 1. 明显重叠或一方被另一方大比例包含
+  // 若两者带有明确不同的独立题号（如 2-1 与 2-2），提高重叠阈值，防止紧贴的两道题误合
+  const minOverlapThreshold = hasDistinctStandaloneNumbers ? 0.58 : 0.36;
+  const iouThreshold = hasDistinctStandaloneNumbers ? 0.35 : 0.18;
+  if (
+    minArea > 0 &&
+    (inter / minArea >= minOverlapThreshold || (unionArea > 0 && inter / unionArea > iouThreshold))
+  ) {
     return true;
   }
 
-  // 2. 典型“英语短文按行/按空切成扁长碎片”：高度都很扁(<0.105)、同学科、水平重叠、垂直紧密相连(gap <= 0.024)
-  if (hOverlap > 0.35) {
+  // 2. 仅针对“英语短文按行/按空切成扁长碎片”做链式合并，严禁误伤物理/数学等紧凑独立习题
+  const isEnglishBlankFragment =
+    a.subject === "英语" &&
+    b.subject === "英语" &&
+    (ENGLISH_FRAGMENT_HINT_RE.test(`${a.indexLabel} ${a.summary}`) ||
+      ENGLISH_FRAGMENT_HINT_RE.test(`${b.indexLabel} ${b.summary}`) ||
+      (a.bbox.height < 0.085 && b.bbox.height < 0.085));
+
+  if (isEnglishBlankFragment && hOverlap > 0.35) {
     const gapY = Math.max(
       0,
       Math.max(b.bbox.y - (a.bbox.y + a.bbox.height), a.bbox.y - (b.bbox.y + b.bbox.height))
     );
+    const mergedHeight = unionBox(a.bbox, b.bbox).height;
     const oneIsFlatFragment = a.bbox.height < 0.105 || b.bbox.height < 0.105;
-    if (oneIsFlatFragment && a.subject === b.subject && gapY <= 0.024) {
+    if (oneIsFlatFragment && gapY <= 0.024 && mergedHeight <= 0.55) {
       return true;
     }
   }
@@ -214,14 +253,17 @@ export function expandRegionBoxesSafely(
       Boolean(region.hasOptions) ||
       DIAGRAM_OR_OPTION_HINT_RE.test(region.summary || "");
 
-    // 栏底题常见“只框到题干末行，漏了下方图甲/图乙和选项”：下方空白 >= 12% 且自身高度 < 0.42 时智能下探
-    if (!hasLowerInSameCol && likelyHasBelowAssets && gapBottom >= 0.12 && b.height < 0.42) {
-      const maxAllowedExtra = Math.max(basePadBottom, 0.58 - b.height);
-      desiredBottomPad = Math.min(maxAllowedExtra, gapBottom * 0.78);
+    // 栏底题常见“只框到题干末行，漏了下方图甲/图乙和选项”：下方空白 >= 12% 且自身高度 < 0.38 时有限度下探
+    // 若同时含配图+选项（如物理选考题），允许适当多探一点；否则封顶更保守，避免漏检下方多题时吞掉半张纸
+    if (!hasLowerInSameCol && likelyHasBelowAssets && gapBottom >= 0.12 && b.height < 0.38) {
+      const hasBoth = Boolean(region.hasDiagram) && Boolean(region.hasOptions);
+      const maxExtra = hasBoth ? 0.26 : 0.14;
+      const ratio = hasBoth ? 0.65 : 0.4;
+      desiredBottomPad = Math.max(basePadBottom, Math.min(maxExtra, gapBottom * ratio));
     }
 
     const addBottom = hasLowerInSameCol
-      ? Math.min(basePadBottom, gapBottom * 0.72)
+      ? Math.min(basePadBottom, gapBottom * 0.55)
       : Math.min(desiredBottomPad, gapBottom);
 
     const addLeft =

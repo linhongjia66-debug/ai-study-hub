@@ -314,30 +314,32 @@ export function parseRichSegments(source: string): ContentSegment[] {
 }
 
 function renderInline(line: string): string {
-  const tokens: string[] = [];
-  const placeholder = (html: string) => {
+  const tokens: { html: string; isShortMath?: boolean }[] = [];
+  const placeholder = (html: string, kind: "code" | "math" = "code", isShortMath = false) => {
     const idx = tokens.length;
-    tokens.push(html);
-    return `@@TOKEN_${idx}@@`;
+    tokens.push({ html, isShortMath });
+    return kind === "math" ? `@@MATH_${idx}@@` : `@@TOKEN_${idx}@@`;
   };
+  const isCompactInlineExpr = (expr: string) =>
+    expr.trim().length <= 36 && !/\\sqrt|\\frac/.test(expr);
 
   // 1. 先保护行内代码 `...`，防止反引号里的 $ 被误当成公式
   let work = line.replace(/`([^`]+)`/g, (_, code: string) =>
-    placeholder(`<code>${escapeHtml(code)}</code>`)
+    placeholder(`<code>${escapeHtml(code)}</code>`, "code")
   );
 
   // 2. 支持 \( ... \) 行内 LaTeX 公式
   work = work.replace(/\\\(([^\n]+?)\\\)/g, (_, expr: string) =>
-    placeholder(renderLatex(expr, false))
+    placeholder(renderLatex(expr, false), "math", isCompactInlineExpr(expr))
   );
 
   // 3. 支持 $ ... $ 行内 LaTeX 公式（忽略 \$）
   work = work.replace(/(?<!\\)\$([^\n$]+?)(?<!\\)\$/g, (_, expr: string) =>
-    placeholder(renderLatex(expr, false))
+    placeholder(renderLatex(expr, false), "math", isCompactInlineExpr(expr))
   );
 
   // 4. 还原转义的 \$ 为普通美元符占位
-  work = work.replace(/\\\$/g, () => placeholder("$"));
+  work = work.replace(/\\\$/g, () => placeholder("$", "code"));
 
   // 5. 转义普通文本，防止 HTML 注入
   work = escapeHtml(work);
@@ -346,8 +348,20 @@ function renderInline(line: string): string {
   work = work.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
   work = work.replace(/(?<!\*)\*([^*\n]+)\*(?!\*)/g, "<em>$1</em>");
 
-  // 7. 还原公式与行内代码占位符
-  work = work.replace(/@@TOKEN_(\d+)@@/g, (_, idx: string) => tokens[Number(idx)] || "");
+  // 7. 还原公式与行内代码占位符：将紧贴行内公式末尾的标点与公式粘合，防止 Safari 把 `)`、`、`、`:` 甩到下一行行首
+  work = work.replace(
+    /@@MATH_(\d+)@@([，。、；：！？,.;:!?）)》】\]」』])?/g,
+    (_, idx: string, trailingPunct?: string) => {
+      const entry = tokens[Number(idx)];
+      if (!entry) return "";
+      if (!trailingPunct) return entry.html;
+      if (entry.isShortMath) {
+        return `<span class="katex-punct-group">${entry.html}${trailingPunct}</span>`;
+      }
+      return `${entry.html}\u2060${trailingPunct}`;
+    }
+  );
+  work = work.replace(/@@TOKEN_(\d+)@@/g, (_, idx: string) => tokens[Number(idx)]?.html || "");
   return work;
 }
 

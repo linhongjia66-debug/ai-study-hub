@@ -74,7 +74,7 @@ export async function POST(req: Request) {
             content: [
               {
                 type: "text",
-                text: "请精准识别这张作业/试卷照片中的每道完整大题边界框（bbox）：选择题必须向下包全 A/B/C/D 选项，配图题必须包含题干下方/旁边的配图（如图甲/图乙），双栏试卷严禁跨栏包入相邻列题目。只返回 JSON。",
+                text: "请精准识别这张作业/试卷/教材照片中的每道独立完整题目边界框（bbox）：连续独立题号（如 2-1、2-2、2-3… 或 1.、2.、3.…）必须逐题单框，严禁多题合并；选择题包全 A/B/C/D 选项，紧邻配图包入本题，双栏严禁跨栏。只返回 JSON。",
               },
               {
                 type: "image_url",
@@ -84,10 +84,9 @@ export async function POST(req: Request) {
           },
         ],
         response_format: { type: "json_object" },
-        thinking: { type: "disabled" },
         max_tokens: 4096,
       },
-      75000
+      90000
     );
 
     const parsed = extractJsonPayload<{ regions?: unknown[] } | unknown[]>(content);

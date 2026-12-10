@@ -177,6 +177,7 @@ export function ScanWorkspace({
 
   // 解析结果缓存与整图结果
   const [solvedByRegion, setSolvedByRegion] = useState<Record<string, ScannedCandidate>>({});
+  const [regionErrors, setRegionErrors] = useState<Record<string, string>>({});
   const [dirtyRegionIds, setDirtyRegionIds] = useState<Record<string, boolean>>({});
   const [wholePageCandidates, setWholePageCandidates] = useState<ScannedCandidate[]>([]);
   const [activeWholeIdx, setActiveWholeIdx] = useState(0);
@@ -191,6 +192,7 @@ export function ScanWorkspace({
     setSelectedRegionIds([]);
     setActiveRegionId("");
     setSolvedByRegion({});
+    setRegionErrors({});
     setDirtyRegionIds({});
     setWholePageCandidates([]);
     setActiveWholeIdx(0);
@@ -210,6 +212,7 @@ export function ScanWorkspace({
     if (!targetDataUrl) return;
     setDetecting(true);
     setScanError("");
+    setRegionErrors({});
     setScanNotice("");
     setWholePageCandidates([]);
     try {
@@ -322,12 +325,19 @@ export function ScanWorkspace({
 
     setActiveRegionId(region.id);
     setWholePageCandidates([]);
+    // 切换或点选单题时，始终先清理全局旧报错，避免其他题/整图失败的红字粘在已解出的题上
+    setScanError("");
     if (!forceRefresh && !dirtyRegionIds[region.id] && solvedByRegion[region.id]) {
       return solvedByRegion[region.id];
     }
 
     setSolvingId(region.id);
-    setScanError("");
+    setRegionErrors((prev) => {
+      if (!prev[region.id]) return prev;
+      const next = { ...prev };
+      delete next[region.id];
+      return next;
+    });
     try {
       const croppedUrl = await cropImageDataUrl(sourceUrl, region.bbox);
       const res = await fetch("/api/ai/scan", {
@@ -353,6 +363,12 @@ export function ScanWorkspace({
       }
       const primary = mergeBlockCandidates(data.items, region.id, croppedUrl);
       setSolvedByRegion((prev) => ({ ...prev, [region.id]: primary }));
+      setRegionErrors((prev) => {
+        if (!prev[region.id]) return prev;
+        const next = { ...prev };
+        delete next[region.id];
+        return next;
+      });
       setDirtyRegionIds((prev) => {
         if (!prev[region.id]) return prev;
         const next = { ...prev };
@@ -362,7 +378,8 @@ export function ScanWorkspace({
       if (data.notice) setScanNotice(data.notice);
       return primary;
     } catch (e) {
-      setScanError(e instanceof Error ? e.message : "单题解析失败");
+      const msg = e instanceof Error ? e.message : "单题解析失败";
+      setRegionErrors((prev) => ({ ...prev, [region.id]: msg }));
       return null;
     } finally {
       setSolvingId((cur) => (cur === region.id ? "" : cur));
@@ -567,6 +584,12 @@ export function ScanWorkspace({
     : !!(activeRegionId && savedRegionIds[activeRegionId]);
 
   const isLiveAi = !!settings.apiKey.trim() || hasServerKey;
+  const activeRegionError = !isWholeMode && activeRegionId ? regionErrors[activeRegionId] || "" : "";
+  const visibleError = activeRegionError || scanError;
+  const isUnansweredBlankCard =
+    Boolean(currentCandidate) &&
+    currentCandidate?.errorType === "待确认" &&
+    /未作答|未识别到手写/.test(currentCandidate?.studentAnswer || "");
 
   const solvedIdsMap = useMemo(() => {
     const m: Record<string, boolean> = {};
@@ -702,6 +725,12 @@ export function ScanWorkspace({
               onDeleteRegion={(id) => {
                 setRegions((prev) => prev.filter((r) => r.id !== id));
                 setSelectedRegionIds((prev) => prev.filter((x) => x !== id));
+                setRegionErrors((prev) => {
+                  if (!prev[id]) return prev;
+                  const next = { ...prev };
+                  delete next[id];
+                  return next;
+                });
                 if (activeRegionId === id) setActiveRegionId("");
               }}
               onRotate={() => void handleRotateImage()}
@@ -868,8 +897,30 @@ export function ScanWorkspace({
               </button>
             </div>
 
-            {scanError && <div className="alert error">{scanError}</div>}
-            {scanNotice && !scanError && <div className="alert info">{scanNotice}</div>}
+            {visibleError && (
+              <div
+                className="alert error"
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 10,
+                }}
+              >
+                <span>{visibleError}</span>
+                {activeRegion && !isWholeMode && !solvingId && (
+                  <button
+                    type="button"
+                    className="btn-secondary sm"
+                    style={{ flexShrink: 0 }}
+                    onClick={() => void solveSingleRegion(activeRegion, undefined, true)}
+                  >
+                    重试本题
+                  </button>
+                )}
+              </div>
+            )}
+            {scanNotice && !visibleError && <div className="alert info">{scanNotice}</div>}
             {activeRegion && dirtyRegionIds[activeRegion.id] && !solvingId && (
               <div
                 className="alert info"
@@ -916,7 +967,9 @@ export function ScanWorkspace({
                     <div className="tag-group">
                       <span className="badge brand">{currentCandidate.subject}</span>
                       <span className="badge">{currentCandidate.topic}</span>
-                      <span className="badge warn">{currentCandidate.errorType}</span>
+                      <span className={isUnansweredBlankCard ? "badge" : "badge warn"}>
+                        {isUnansweredBlankCard ? "未作答" : currentCandidate.errorType}
+                      </span>
                     </div>
 
                     <button

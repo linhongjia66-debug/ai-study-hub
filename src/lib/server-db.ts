@@ -222,10 +222,11 @@ function toAuthUser(row: StoredUserRow): AuthUser {
 }
 
 function sanitizeWorkspaceForCloud(ws: StudyWorkspaceData): StudyWorkspaceData {
-  return {
+  const cleaned: StudyWorkspaceData = {
     mistakes: Array.isArray(ws.mistakes) ? ws.mistakes : [],
     practices: Array.isArray(ws.practices) ? ws.practices : [],
     threads: Array.isArray(ws.threads) ? ws.threads : [],
+    scanHistory: Array.isArray(ws.scanHistory) ? ws.scanHistory.slice(0, 60) : [],
     settings: {
       ...DEFAULT_SETTINGS,
       ...(ws.settings || {}),
@@ -233,6 +234,28 @@ function sanitizeWorkspaceForCloud(ws: StudyWorkspaceData): StudyWorkspaceData {
       apiKey: "",
     },
   };
+
+  // Cloudflare D1 单行上限约 1 MB，若序列化体积超过 820 KB，优先剥离旧记录中的 base64 图片以保住全部文字解析
+  const MAX_CLOUD_BYTES = 820 * 1024;
+  if (JSON.stringify(cleaned).length > MAX_CLOUD_BYTES) {
+    cleaned.scanHistory = (cleaned.scanHistory || []).map((h, idx) =>
+      idx >= 6 ? { ...h, thumbnailDataUrl: undefined } : h
+    );
+  }
+  if (JSON.stringify(cleaned).length > MAX_CLOUD_BYTES) {
+    cleaned.threads = cleaned.threads.map((t, tIdx) => ({
+      ...t,
+      messages: t.messages.map((m, mIdx) =>
+        tIdx >= 2 || mIdx < t.messages.length - 4 ? { ...m, imageDataUrl: undefined } : m
+      ),
+    }));
+  }
+  if (JSON.stringify(cleaned).length > MAX_CLOUD_BYTES) {
+    cleaned.mistakes = cleaned.mistakes.map((m, idx) =>
+      idx >= 8 ? { ...m, sourceImageDataUrl: undefined } : m
+    );
+  }
+  return cleaned;
 }
 
 export async function registerUser(input: {

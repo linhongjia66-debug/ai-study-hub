@@ -74,7 +74,7 @@ export function TutorChat({
       return;
     }
     try {
-      const compressed = await compressImageFile(file, 1400, 0.82);
+      const compressed = await compressImageFile(file, 1024, 0.76);
       setPendingImg(compressed.dataUrl);
       setChatError("");
     } catch (e) {

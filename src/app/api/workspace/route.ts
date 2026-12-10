@@ -14,6 +14,7 @@ const putSchema = z.object({
   mistakes: z.array(z.unknown()),
   practices: z.array(z.unknown()),
   threads: z.array(z.unknown()).default([]),
+  scanHistory: z.array(z.unknown()).default([]),
   settings: z.record(z.unknown()).optional(),
 });
 

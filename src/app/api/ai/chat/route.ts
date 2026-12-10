@@ -51,17 +51,26 @@ export async function POST(req: Request) {
       });
     }
 
+    // 仅保留最近 10 条上下文；且只有最后 2 条消息内的图片才会随请求发送，避免后续纯文字追问反复重传高清图烧钱
+    const recentMessages = body.messages.slice(-10);
+    const lastImageIdx = recentMessages.reduce(
+      (acc, m, idx) => (m.role === "user" && m.imageDataUrl ? idx : acc),
+      -1
+    );
+    const keepImageInPayload =
+      lastImageIdx !== -1 && lastImageIdx >= recentMessages.length - 2;
+
     const upstreamMessages = [
       { role: "system", content: buildTutorSystemPrompt(body.mode, body.linkedContext) },
-      ...body.messages.slice(-14).map((m) => {
-        if (m.role === "user" && m.imageDataUrl) {
+      ...recentMessages.map((m, idx) => {
+        if (keepImageInPayload && idx === lastImageIdx && m.role === "user" && m.imageDataUrl) {
           return {
             role: "user",
             content: [
               { type: "text", text: m.content || "请结合这张题目图片辅导我。" },
               {
                 type: "image_url",
-                image_url: { url: m.imageDataUrl, detail: "high" },
+                image_url: { url: m.imageDataUrl, detail: "auto" },
               },
             ],
           };
@@ -70,22 +79,33 @@ export async function POST(req: Request) {
       }),
     ];
 
-    const selectedModel = hasAnyImage ? config.visionModel : config.chatModel;
+    const selectedModel = keepImageInPayload ? config.visionModel : config.chatModel;
 
-    const upstream = await fetch(`${config.baseUrl}/chat/completions`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${config.apiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
+    const requestUpstream = (withThinkingDisabled: boolean) => {
+      const payload: Record<string, unknown> = {
         model: selectedModel,
         messages: upstreamMessages,
         stream: true,
-        max_tokens: 4096,
-      }),
-      signal: AbortSignal.timeout(90000),
-    });
+        max_tokens: 3072,
+      };
+      if (withThinkingDisabled) {
+        payload.thinking = { type: "disabled" };
+      }
+      return fetch(`${config.baseUrl}/chat/completions`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${config.apiKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(90000),
+      });
+    };
+
+    let upstream = await requestUpstream(true);
+    if (!upstream.ok && upstream.status === 400) {
+      upstream = await requestUpstream(false);
+    }
 
     if (!upstream.ok || !upstream.body) {
       let detail = "";

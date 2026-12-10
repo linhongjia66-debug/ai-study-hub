@@ -78,14 +78,14 @@ export async function POST(req: Request) {
               },
               {
                 type: "image_url",
-                image_url: { url: body.imageDataUrl, detail: "high" },
+                image_url: { url: body.imageDataUrl, detail: "auto" },
               },
             ],
           },
         ],
         response_format: { type: "json_object" },
         thinking: { type: "disabled" },
-        max_tokens: 4096,
+        max_tokens: 2048,
       },
       60000
     );

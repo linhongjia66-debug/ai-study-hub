@@ -40,6 +40,7 @@ export async function loadWorkspace(): Promise<StudyWorkspaceData> {
         mistakes: saved.mistakes,
         practices: Array.isArray(saved.practices) ? saved.practices : [],
         threads: Array.isArray(saved.threads) ? saved.threads : [],
+        scanHistory: Array.isArray(saved.scanHistory) ? saved.scanHistory : [],
         settings: { ...DEFAULT_SETTINGS, ...(saved.settings || {}) },
       };
     }
@@ -81,6 +82,7 @@ export function exportWorkspaceJson(data: StudyWorkspaceData): string {
     mistakes: data.mistakes,
     practices: data.practices,
     threads: data.threads,
+    scanHistory: Array.isArray(data.scanHistory) ? data.scanHistory : [],
     settings: {
       ...data.settings,
       apiKey: "",
@@ -101,6 +103,7 @@ export function parseImportedWorkspace(
     mistakes: parsed.mistakes,
     practices: Array.isArray(parsed.practices) ? parsed.practices : [],
     threads: Array.isArray(parsed.threads) ? parsed.threads : [],
+    scanHistory: Array.isArray(parsed.scanHistory) ? parsed.scanHistory : [],
     settings: {
       ...DEFAULT_SETTINGS,
       ...(parsed.settings || {}),

@@ -40,6 +40,7 @@ import {
   type MainTab,
   type MistakeItem,
   type MistakeStatus,
+  type ScanHistoryItem,
   type ScannedCandidate,
   type StudyWorkspaceData,
   type TutorMode,
@@ -160,6 +161,7 @@ export function StudyApp() {
             mistakes: nextData.mistakes,
             practices: nextData.practices,
             threads: nextData.threads,
+            scanHistory: nextData.scanHistory || [],
             settings: { ...nextData.settings, apiKey: "" },
           }),
         });
@@ -383,10 +385,38 @@ export function StudyApp() {
         </header>
 
         <main className="main-content">
-          {tab === "scan" && (
+          {/* 拍题搜题页采用隐藏保活，切去错题本或问答页再切回来时不会丢失当前照片与解析 */}
+          <div style={{ display: tab === "scan" ? "block" : "none" }}>
             <ScanWorkspace
               settings={data.settings}
               hasServerKey={hasServerKey}
+              scanHistory={data.scanHistory || []}
+              onRecordScanHistory={(entries: ScanHistoryItem[]) => {
+                if (entries.length === 0) return;
+                updateData((prev) => {
+                  const existing = prev.scanHistory || [];
+                  const incomingStems = new Set(entries.map((e) => e.stem.trim()));
+                  const dedupedOld = existing.filter((e) => !incomingStems.has(e.stem.trim()));
+                  return {
+                    ...prev,
+                    scanHistory: [...entries, ...dedupedOld].slice(0, 60),
+                  };
+                });
+              }}
+              onDeleteScanHistory={(id: string) => {
+                updateData((prev) => ({
+                  ...prev,
+                  scanHistory: (prev.scanHistory || []).filter((h) => h.id !== id),
+                }));
+              }}
+              onMarkScanHistorySaved={(id: string) => {
+                updateData((prev) => ({
+                  ...prev,
+                  scanHistory: (prev.scanHistory || []).map((h) =>
+                    h.id === id ? { ...h, savedToMistake: true } : h
+                  ),
+                }));
+              }}
               onSaveMistakes={(items) => {
                 updateData((prev) => ({
                   ...prev,
@@ -412,7 +442,7 @@ export function StudyApp() {
               }}
               onNotify={setToast}
             />
-          )}
+          </div>
 
           {tab === "mistakes" && (
             <MistakeBook

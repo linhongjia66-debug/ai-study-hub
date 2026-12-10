@@ -171,6 +171,7 @@ export function createInitialWorkspace(): StudyWorkspaceData {
     mistakes: SEED_MISTAKES,
     practices: SEED_PRACTICES,
     threads: SEED_THREADS,
+    scanHistory: [],
     settings: { ...DEFAULT_SETTINGS },
   };
 }

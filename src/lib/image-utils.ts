@@ -2,8 +2,8 @@ import type { NormalizedBox } from "@/types/study";
 
 export async function compressImageFile(
   file: File,
-  maxDimension = 1600,
-  quality = 0.85
+  maxDimension = 1280,
+  quality = 0.8
 ): Promise<{ dataUrl: string; width: number; height: number; sizeKb: number }> {
   const rawUrl = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
@@ -65,8 +65,8 @@ function clamp01(v: number): number {
 export async function cropImageDataUrl(
   sourceDataUrl: string,
   box: NormalizedBox,
-  maxDimension = 1400,
-  quality = 0.86
+  maxDimension = 1024,
+  quality = 0.82
 ): Promise<string> {
   const img = await loadHtmlImage(sourceDataUrl);
   const nx = clamp01(box.x);
@@ -125,11 +125,42 @@ export async function rotateImageDataUrl(
   ctx.rotate((degrees * Math.PI) / 180);
   ctx.drawImage(img, -img.width / 2, -img.height / 2);
 
-  const dataUrl = canvas.toDataURL("image/jpeg", 0.86);
+  const dataUrl = canvas.toDataURL("image/jpeg", 0.82);
   return {
     dataUrl,
     width: canvas.width,
     height: canvas.height,
     sizeKb: Math.round((dataUrl.length * 3) / 4 / 1024),
   };
+}
+
+/**
+ * 将已有 DataURL 按指定最大边与质量缩放，用于切题低流量图（~960px）或历史小缩略图（~520px）
+ */
+export async function downscaleImageDataUrl(
+  sourceDataUrl: string,
+  maxDimension = 960,
+  quality = 0.72
+): Promise<string> {
+  if (!sourceDataUrl) return "";
+  try {
+    const img = await loadHtmlImage(sourceDataUrl);
+    let { width, height } = img;
+    if (width > maxDimension || height > maxDimension) {
+      const ratio = Math.min(maxDimension / width, maxDimension / height);
+      width = Math.max(16, Math.round(width * ratio));
+      height = Math.max(16, Math.round(height * ratio));
+    }
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return sourceDataUrl;
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, width, height);
+    ctx.drawImage(img, 0, 0, width, height);
+    return canvas.toDataURL("image/jpeg", quality);
+  } catch {
+    return sourceDataUrl;
+  }
 }

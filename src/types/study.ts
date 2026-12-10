@@ -135,10 +135,28 @@ export interface AiSettings {
   chatModel: string;
 }
 
+export interface ScanHistoryItem {
+  id: string;
+  subject: Subject;
+  topic: string;
+  stem: string;
+  studentAnswer: string;
+  correctionNote?: string;
+  correctAnswer: string;
+  analysis: string;
+  errorType: ErrorType;
+  errorReason: string;
+  sourceLabel?: string;
+  thumbnailDataUrl?: string;
+  savedToMistake?: boolean;
+  createdAt: string;
+}
+
 export interface StudyWorkspaceData {
   mistakes: MistakeItem[];
   practices: GeneratedQuestion[];
   threads: ChatThread[];
+  scanHistory?: ScanHistoryItem[];
   settings: AiSettings;
 }
 

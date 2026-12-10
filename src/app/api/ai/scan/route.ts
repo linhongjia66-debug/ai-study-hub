@@ -24,6 +24,7 @@ const reqSchema = z.object({
     ])
     .default("black_answer_red_correction"),
   regionId: z.string().optional(),
+  solveMode: z.enum(["fast", "deep"]).default("fast"),
 });
 
 const rawItemSchema = z.object({
@@ -84,14 +85,14 @@ export async function POST(req: Request) {
 
     const userContent: Array<
       | { type: "text"; text: string }
-      | { type: "image_url"; image_url: { url: string; detail: "high" } }
+      | { type: "image_url"; image_url: { url: string; detail: "auto" | "high" } }
     > = [
       { type: "text", text: userText },
       {
         type: "image_url",
         image_url: {
           url: body.imageDataUrl,
-          detail: "high",
+          detail: body.solveMode === "deep" ? "high" : "auto",
         },
       },
     ];
@@ -101,36 +102,42 @@ export async function POST(req: Request) {
         type: "image_url",
         image_url: {
           url: body.contextImageDataUrl,
-          detail: "high",
+          detail: "auto",
         },
       });
     }
 
+    const requestPayload: Record<string, unknown> = {
+      model: config.visionModel,
+      temperature: 0,
+      messages: [
+        {
+          role: "system",
+          content: buildScanSystemPrompt(
+            body.subjectHint,
+            body.scanScope,
+            body.penConvention,
+            body.extraNote,
+            hasContextImage
+          ),
+        },
+        {
+          role: "user",
+          content: userContent,
+        },
+      ],
+      response_format: { type: "json_object" },
+      max_tokens: body.solveMode === "deep" ? 16384 : 4096,
+    };
+
+    if (body.solveMode === "fast") {
+      requestPayload.thinking = { type: "disabled" };
+    }
+
     const { content } = await callDeepSeekJson(
       config,
-      {
-        model: config.visionModel,
-        temperature: 0,
-        messages: [
-          {
-            role: "system",
-            content: buildScanSystemPrompt(
-              body.subjectHint,
-              body.scanScope,
-              body.penConvention,
-              body.extraNote,
-              hasContextImage
-            ),
-          },
-          {
-            role: "user",
-            content: userContent,
-          },
-        ],
-        response_format: { type: "json_object" },
-        max_tokens: 16384,
-      },
-      110000
+      requestPayload,
+      body.solveMode === "deep" ? 110000 : 65000
     );
 
     const parsed = extractJsonPayload<{ items?: unknown[] } | unknown[]>(content);

@@ -7,12 +7,14 @@ import {
   ArrowUpRight,
   BookMarked,
   Bot,
+  Camera,
   Check,
   FileSpreadsheet,
   Flame,
   GraduationCap,
   Heart,
   HeartHandshake,
+  Home,
   MessageCircle,
   PanelLeft,
   Search,
@@ -39,9 +41,11 @@ import {
 } from "@/lib/storage";
 import { AuthGateModal } from "./AuthGateModal";
 import { EnglishAgentWorkspace } from "./EnglishAgentWorkspace";
+import { HomeLaunchpad } from "./HomeLaunchpad";
 import { MistakeBook } from "./MistakeBook";
 import { PaperAnalyzer } from "./PaperAnalyzer";
 import { PracticeStudio } from "./PracticeStudio";
+import { ScanWorkspace } from "./ScanWorkspace";
 import { SettingsModal } from "./SettingsModal";
 import { StudentProfileHub } from "./StudentProfileHub";
 import { SystemMenuSheet } from "./SystemMenuSheet";
@@ -64,7 +68,10 @@ import {
   type MistakeItem,
   type MistakeStatus,
   type PaperAnalysisRecord,
+  type PenConvention,
   type ReviewSelfRating,
+  type ScanHistoryItem,
+  type ScannedCandidate,
   type StudentProfile,
   type StudyWorkspaceData,
   type Subject,
@@ -138,7 +145,7 @@ export function StudyApp() {
   const router = useRouter();
   const [data, setData] = useState<StudyWorkspaceData | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
-  const [tab, setTab] = useState<MainTab>("english");
+  const [tab, setTab] = useState<MainTab>("home");
   const [activeThreadId, setActiveThreadId] = useState("");
   const [preselectMistakeId, setPreselectMistakeId] = useState<string | undefined>();
   const [showSettings, setShowSettings] = useState(false);
@@ -162,6 +169,7 @@ export function StudyApp() {
     id: number;
     text: string;
     mode: TutorMode;
+    imageDataUrl?: string;
   } | null>(null);
   const [scrolled, setScrolled] = useState(false);
   const [syncState, setSyncState] = useState<"local" | "syncing" | "synced">("local");
@@ -251,6 +259,25 @@ export function StudyApp() {
     window.scrollTo({ top: 0, behavior: "instant" as ScrollBehavior });
     setScrolled(false);
   }, [tab]);
+
+  // 支持通过 /student?tab=... 直达指定模块（默认进入拍题/问 AI 启动台）
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const raw = new URLSearchParams(window.location.search).get("tab");
+    const allowed: MainTab[] = [
+      "home",
+      "mistakes",
+      "scan",
+      "paper",
+      "practice",
+      "profile",
+      "chat",
+      "english",
+    ];
+    if (raw && allowed.includes(raw as MainTab)) {
+      setTab(raw as MainTab);
+    }
+  }, []);
 
   useEffect(() => {
     document.documentElement.dataset.theme = readStoredTheme();
@@ -429,6 +456,49 @@ export function StudyApp() {
     setTab("chat");
   }
 
+  function handleQuickAskFromLaunchpad({
+    text,
+    mode,
+    imageDataUrl,
+  }: {
+    text: string;
+    mode: TutorMode;
+    imageDataUrl?: string;
+  }) {
+    const newId = `thread-${Date.now()}`;
+    const nowIso = new Date().toISOString();
+    const fresh: ChatThread = {
+      id: newId,
+      title: (latexToReadablePreview(text) || "拍照提问").slice(0, 26) || "新对话",
+      mode,
+      updatedAt: nowIso,
+      messages: [
+        {
+          id: `a-launch-${Date.now()}`,
+          role: "assistant",
+          mode,
+          content:
+            mode === "step_by_step"
+              ? "已进入 **一步一步教** 模式，正在为你拆解这道题…"
+              : "已进入 **一键解答** 模式，正在为你生成规范解析…",
+          createdAt: nowIso,
+        },
+      ],
+    };
+    updateData((prev) => ({
+      ...prev,
+      threads: [fresh, ...prev.threads],
+    }));
+    setActiveThreadId(newId);
+    setPendingAutoPrompt({
+      id: Date.now(),
+      text: text || "请帮我解析这张题目图片，并指出易错点。",
+      mode,
+      imageDataUrl,
+    });
+    setTab("chat");
+  }
+
   const todayQueue = useMemo(() => {
     if (!data) return null;
     return buildTodayQueue(data);
@@ -554,23 +624,27 @@ export function StudyApp() {
     setMobileDrawerOpen(false);
   }
 
-  function goEnglishHome() {
-    setTab("english");
+  function goLaunchpadHome() {
+    setTab("home");
     closeMobileDrawer();
   }
 
   const currentTabTitle =
-    tab === "english"
-      ? "英语提分 Agent"
-      : tab === "paper"
-        ? "全科试卷分析"
-        : tab === "profile"
-          ? "学情画像与组卷"
-          : tab === "mistakes"
-            ? "错题档案"
+    tab === "home"
+      ? "拍题 / 问 AI"
+      : tab === "mistakes"
+        ? "综合错题本"
+        : tab === "scan"
+          ? "拍照录错"
+          : tab === "paper"
+            ? "全科试卷分析"
             : tab === "practice"
               ? "AI 精准出题"
-              : "AI 导师问答";
+              : tab === "profile"
+                ? "学情画像与组卷"
+                : tab === "english"
+                  ? "英语提分 Agent"
+                  : "AI 导师问答";
 
   return (
     <div
@@ -582,8 +656,8 @@ export function StudyApp() {
       <aside className="sidebar gpt-sidebar" aria-label="主导航侧边栏">
         <div className="gpt-sidebar-scroll">
           <div className="gpt-sidebar-head">
-            <button type="button" className="gpt-brand-title" onClick={goEnglishHome}>
-              英语提分台
+            <button type="button" className="gpt-brand-title" onClick={goLaunchpadHome}>
+              综合错题台
             </button>
             <div className="gpt-sidebar-head-actions">
               <button
@@ -628,53 +702,15 @@ export function StudyApp() {
             </div>
           )}
 
-          {/* 核心 4 项聚焦导航：初高中英语 Agent + 全科试卷分析 + 学情画像与题库组卷 + 错题档案 */}
+          {/* 核心导航：方案 B 拍题/问 AI 启动台为首页，紧接综合错题本与今日攻克 */}
           <nav className="gpt-nav-list" aria-label="核心学习功能">
             <button
               type="button"
-              className={`gpt-nav-row ${tab === "english" ? "active" : ""}`}
-              onClick={() => {
-                setTab("english");
-                closeMobileDrawer();
-              }}
+              className={`gpt-nav-row ${tab === "home" ? "active" : ""}`}
+              onClick={goLaunchpadHome}
             >
-              <Bot size={19} />
-              <span>英语提分 Agent</span>
-              {(data.englishErrorMemory?.filter((e) => e.status !== "resolved").length || 0) > 0 && (
-                <span className="gpt-nav-meta">
-                  {data.englishErrorMemory!.filter((e) => e.status !== "resolved").length} 项
-                </span>
-              )}
-            </button>
-
-            <button
-              type="button"
-              className={`gpt-nav-row ${tab === "paper" ? "active" : ""}`}
-              onClick={() => {
-                setTab("paper");
-                closeMobileDrawer();
-              }}
-            >
-              <FileSpreadsheet size={19} />
-              <span>全科试卷分析</span>
-              {(data.paperAnalyses?.length || 0) > 0 && (
-                <span className="gpt-nav-meta">{data.paperAnalyses!.length}</span>
-              )}
-            </button>
-
-            <button
-              type="button"
-              className={`gpt-nav-row ${tab === "profile" ? "active" : ""}`}
-              onClick={() => {
-                setTab("profile");
-                closeMobileDrawer();
-              }}
-            >
-              <Target size={19} />
-              <span>学情画像与组卷</span>
-              {(data.studentProfile?.weaknesses.length || 0) > 0 && (
-                <span className="gpt-nav-meta warn">{data.studentProfile!.weaknesses.length}</span>
-              )}
+              <Home size={19} />
+              <span>拍题 / 问 AI</span>
             </button>
 
             <button
@@ -686,7 +722,7 @@ export function StudyApp() {
               }}
             >
               <BookMarked size={19} />
-              <span>错题档案</span>
+              <span>综合错题本</span>
               {data.mistakes.length > 0 && (
                 <span className="gpt-nav-meta">
                   {dueMistakeCount > 0 ? `${dueMistakeCount}/${data.mistakes.length}` : data.mistakes.length}
@@ -710,6 +746,92 @@ export function StudyApp() {
               <span>今日攻克</span>
               {todayQueue.totalPendingCount > 0 && (
                 <span className="gpt-nav-meta warn">{todayQueue.totalPendingCount} 到期</span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              className={`gpt-nav-row ${tab === "scan" ? "active" : ""}`}
+              onClick={() => {
+                setTab("scan");
+                closeMobileDrawer();
+              }}
+            >
+              <Camera size={19} />
+              <span>拍照录错</span>
+            </button>
+
+            <button
+              type="button"
+              className={`gpt-nav-row ${tab === "paper" ? "active" : ""}`}
+              onClick={() => {
+                setTab("paper");
+                closeMobileDrawer();
+              }}
+            >
+              <FileSpreadsheet size={19} />
+              <span>全科试卷分析</span>
+              {(data.paperAnalyses?.length || 0) > 0 && (
+                <span className="gpt-nav-meta">{data.paperAnalyses!.length}</span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              className={`gpt-nav-row ${tab === "practice" ? "active" : ""}`}
+              onClick={() => {
+                setTab("practice");
+                closeMobileDrawer();
+              }}
+            >
+              <Sparkles size={19} />
+              <span>AI 精准出题</span>
+              {data.practices.length > 0 && (
+                <span className="gpt-nav-meta">{data.practices.length}</span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              className={`gpt-nav-row ${tab === "profile" ? "active" : ""}`}
+              onClick={() => {
+                setTab("profile");
+                closeMobileDrawer();
+              }}
+            >
+              <Target size={19} />
+              <span>学情画像与组卷</span>
+              {(data.studentProfile?.weaknesses.length || 0) > 0 && (
+                <span className="gpt-nav-meta warn">{data.studentProfile!.weaknesses.length}</span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              className={`gpt-nav-row ${tab === "chat" ? "active" : ""}`}
+              onClick={() => {
+                setTab("chat");
+                closeMobileDrawer();
+              }}
+            >
+              <MessageCircle size={19} />
+              <span>AI 导师问答</span>
+            </button>
+
+            <button
+              type="button"
+              className={`gpt-nav-row ${tab === "english" ? "active" : ""}`}
+              onClick={() => {
+                setTab("english");
+                closeMobileDrawer();
+              }}
+            >
+              <Bot size={19} />
+              <span>英语提分 Agent</span>
+              {(data.englishErrorMemory?.filter((e) => e.status !== "resolved").length || 0) > 0 && (
+                <span className="gpt-nav-meta">
+                  {data.englishErrorMemory!.filter((e) => e.status !== "resolved").length} 项
+                </span>
               )}
             </button>
           </nav>
@@ -790,12 +912,12 @@ export function StudyApp() {
             type="button"
             className="gpt-drawer-fab"
             onClick={() => {
-              setTab("paper");
+              setTab("scan");
               closeMobileDrawer();
             }}
           >
             <SquarePen size={16} />
-            <span>传试卷</span>
+            <span>新拍题</span>
           </button>
           <button
             type="button"
@@ -860,17 +982,23 @@ export function StudyApp() {
               </button>
             )}
 
-            {tab === "english" ? (
+            {tab === "home" ? (
               <button
                 type="button"
                 className="gpt-glass-pill"
-                onClick={() => setTab("profile")}
+                onClick={() => {
+                  if (todayQueue.totalPendingCount > 0) {
+                    setShowTodayFlow(true);
+                  } else {
+                    setTab("mistakes");
+                  }
+                }}
               >
-                <Target size={15} />
+                {todayQueue.totalPendingCount > 0 ? <Flame size={15} /> : <BookMarked size={15} />}
                 <span>
                   {todayQueue.totalPendingCount > 0
                     ? `今日攻克 · ${todayQueue.totalPendingCount} 题`
-                    : "初高中英语提分台"}
+                    : "综合错题学习台"}
                 </span>
               </button>
             ) : (
@@ -885,24 +1013,24 @@ export function StudyApp() {
             <button
               type="button"
               className="gpt-glass-circle"
-              title={tab === "english" ? "上传全科试卷分析" : "返回英语提分 Agent"}
-              aria-label={tab === "english" ? "上传全科试卷分析" : "返回英语提分 Agent"}
+              title={tab === "home" ? "打开综合错题本" : "返回拍题 / 问 AI 首页"}
+              aria-label={tab === "home" ? "打开综合错题本" : "返回拍题 / 问 AI 首页"}
               onClick={() => {
-                if (tab === "english") {
-                  setTab("paper");
+                if (tab === "home") {
+                  setTab("mistakes");
                 } else {
-                  goEnglishHome();
+                  goLaunchpadHome();
                 }
               }}
             >
-              {tab === "english" ? <FileSpreadsheet size={18} /> : <Bot size={18} />}
+              {tab === "home" ? <BookMarked size={18} /> : <Home size={18} />}
             </button>
           </div>
         </header>
 
-        <main className="main-content gpt-main-content">
+        <main className={`main-content gpt-main-content ${tab === "scan" ? "is-scan-tab" : ""}`}>
           {/* 家长暖心鼓励轻浮条（仅当有未读鼓励时克制展示） */}
-          {tab === "english" && todayQueue.unreadParentMessages.length > 0 && (
+          {tab === "home" && todayQueue.unreadParentMessages.length > 0 && (
             <div className="parent-encourage-pill gpt-encourage-float">
               <div className="parent-encourage-main">
                 <Heart size={15} />
@@ -927,6 +1055,105 @@ export function StudyApp() {
                 收到
               </button>
             </div>
+          )}
+
+          {tab === "home" && (
+            <HomeLaunchpad
+              studentName={authUser?.displayName}
+              isLiveAi={isLiveAi}
+              onQuickAsk={handleQuickAskFromLaunchpad}
+              onOpenScan={() => setTab("scan")}
+              onOpenPaper={() => setTab("paper")}
+              onNotify={setToast}
+            />
+          )}
+
+          {tab === "scan" && (
+            <ScanWorkspace
+              settings={data.settings}
+              hasServerKey={hasServerKey}
+              mistakes={data.mistakes}
+              scanHistory={data.scanHistory || []}
+              dueCount={todayQueue.totalPendingCount}
+              onOpenTodayReview={() => {
+                if (todayQueue.totalPendingCount > 0) {
+                  setShowTodayFlow(true);
+                } else {
+                  setToast("今日到期任务已全部清零！");
+                }
+              }}
+              onOpenMistakes={() => setTab("mistakes")}
+              onQuickAskText={(text, mode) =>
+                handleQuickAskFromLaunchpad({ text, mode })
+              }
+              onUpdatePenConvention={(next: PenConvention) => {
+                updateData((prev) => ({
+                  ...prev,
+                  settings: { ...prev.settings, penConvention: next },
+                }));
+              }}
+              onRecordScanHistory={(entries: ScanHistoryItem[]) => {
+                updateData((prev) => ({
+                  ...prev,
+                  scanHistory: [...entries, ...(prev.scanHistory || [])].slice(0, 60),
+                }));
+              }}
+              onDeleteScanHistory={(id: string) => {
+                updateData((prev) => ({
+                  ...prev,
+                  scanHistory: (prev.scanHistory || []).filter((h) => h.id !== id),
+                }));
+              }}
+              onMarkScanHistorySaved={(id: string) => {
+                updateData((prev) => ({
+                  ...prev,
+                  scanHistory: (prev.scanHistory || []).map((h) =>
+                    h.id === id ? { ...h, savedToMistake: true } : h
+                  ),
+                }));
+              }}
+              onSaveMistakes={(items: MistakeItem[]) => {
+                const scheduled = items.map((item) => withInitialReviewSchedule(item));
+                updateData((prev) => {
+                  const next = {
+                    ...prev,
+                    mistakes: [...scheduled, ...prev.mistakes],
+                    studyActivityDates: recordStudyActivityDate(prev.studyActivityDates),
+                  };
+                  return { ...next, studentProfile: buildLocalStudentProfile(next) };
+                });
+              }}
+              onSyncMistakeByStem={(stem, patch) => {
+                const target = stem.trim();
+                const exists = data.mistakes.some((m) => m.stem.trim() === target);
+                if (!exists) return false;
+                let updated = false;
+                updateData((prev) => ({
+                  ...prev,
+                  mistakes: prev.mistakes.map((m) => {
+                    if (!updated && m.stem.trim() === target) {
+                      updated = true;
+                      return { ...m, ...patch };
+                    }
+                    return m;
+                  }),
+                }));
+                return true;
+              }}
+              onAskCandidate={(cand: ScannedCandidate, mode: TutorMode, img?: string) => {
+                openTutorWithContext({
+                  title: `${cand.subject} · ${cand.topic}`,
+                  mode,
+                  openingUserContent: `题目：${cand.stem}\n我的作答：${cand.studentAnswer}`,
+                  openingImage: img || cand.croppedImageDataUrl,
+                  introText:
+                    mode === "step_by_step"
+                      ? `已带入这道 **「${cand.subject} · ${cand.topic}」**（一步一步教模式）。\n\n我们先抓核心卡点：${cand.errorReason}\n\n你觉得第一步应该先列出什么条件或公式？`
+                      : `已带入这道 **「${cand.subject} · ${cand.topic}」**（一键解答模式）：\n\n**参考答案**：${cand.correctAnswer}\n\n**规范解析**：${cand.analysis}`,
+                });
+              }}
+              onNotify={setToast}
+            />
           )}
 
           {tab === "english" && (
@@ -1045,7 +1272,7 @@ export function StudyApp() {
               initialSelectedId={selectedMistakeIdFromDrawer}
               onClearInitialSelected={() => setSelectedMistakeIdFromDrawer(undefined)}
               onRateMistake={handleRateMistake}
-              onOpenScan={() => setTab("paper")}
+              onOpenScan={() => setTab("scan")}
               onAddManual={(item: MistakeItem) => {
                 updateData((prev) => ({
                   ...prev,

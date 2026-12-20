@@ -33,13 +33,14 @@ export type Difficulty = "基础巩固" | "同类变式" | "拔高迁移";
 export type TutorMode = "step_by_step" | "direct_answer";
 
 export type MainTab =
-  | "english"
-  | "paper"
-  | "profile"
+  | "home"
   | "mistakes"
   | "scan"
+  | "paper"
   | "practice"
-  | "chat";
+  | "profile"
+  | "chat"
+  | "english";
 
 export type TeacherTab = "overview" | "review" | "assign" | "bank";
 

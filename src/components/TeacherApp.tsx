@@ -40,6 +40,7 @@ import {
   saveWorkspace,
 } from "@/lib/storage";
 import { AuthGateModal } from "./AuthGateModal";
+import { LiquidGlassSurface } from "./LiquidGlassSurface";
 import { MathMarkdown } from "./MathMarkdown";
 import { MistakePrintModal } from "./MistakePrintModal";
 import { OverviewReport } from "./OverviewReport";
@@ -511,6 +512,12 @@ export function TeacherApp() {
 
   return (
     <div className="app-shell teacher-shell">
+      <div className="gemini-ambient-field" aria-hidden="true">
+        <div className="gemini-orb gemini-orb-blue" />
+        <div className="gemini-orb gemini-orb-cyan" />
+        <div className="gemini-orb gemini-orb-indigo" />
+        <div className="gemini-orb gemini-orb-rose" />
+      </div>
       <input
         ref={studentImportRef}
         type="file"
@@ -745,53 +752,77 @@ export function TeacherApp() {
           ) : (
             <>
               {teacherUser && currentStudent && (
-                <div className="teacher-student-toolbar">
-                  <div>
-                    当前正在查看已绑定学生：<strong>{currentStudent.displayName}</strong>（@
-                    {currentStudent.username}），批注与派题实时同步至学生端。
+                <LiquidGlassSurface
+                  radius={20}
+                  glassThickness={48}
+                  bezelWidth={20}
+                  ior={2.1}
+                  scaleRatio={0.75}
+                  blurAmount={1.6}
+                  specularOpacity={0.38}
+                  specularSaturation={2.4}
+                  className="teacher-toolbar-glass"
+                >
+                  <div className="teacher-student-toolbar">
+                    <div>
+                      当前正在查看已绑定学生：<strong>{currentStudent.displayName}</strong>（@
+                      {currentStudent.username}），批注与派题实时同步至学生端。
+                    </div>
+                    <div className="row-actions" style={{ flexWrap: "wrap" }}>
+                      <button
+                        type="button"
+                        className="btn-secondary sm"
+                        disabled={data.mistakes.length === 0}
+                        onClick={() => {
+                          const unmastered = data.mistakes.filter((m) => m.status !== "mastered");
+                          setPrintItems(unmastered.length > 0 ? unmastered : data.mistakes);
+                        }}
+                      >
+                        <Printer size={15} />
+                        导出错题重做卷
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-primary sm"
+                        disabled={copyingParentLink}
+                        onClick={() => void handleCopyStudentParentLink()}
+                      >
+                        {copyingParentLink ? (
+                          <LoaderCircle size={15} className="spin" />
+                        ) : (
+                          <HeartHandshake size={15} />
+                        )}
+                        复制家长查看链接
+                      </button>
+                    </div>
                   </div>
-                  <div className="row-actions" style={{ flexWrap: "wrap" }}>
+                </LiquidGlassSurface>
+              )}
+
+              {!teacherUser && data.mistakes.length > 0 && (
+                <LiquidGlassSurface
+                  radius={20}
+                  glassThickness={48}
+                  bezelWidth={20}
+                  ior={2.1}
+                  scaleRatio={0.75}
+                  blurAmount={1.6}
+                  specularOpacity={0.38}
+                  specularSaturation={2.4}
+                  className="teacher-toolbar-glass"
+                >
+                  <div className="teacher-student-toolbar">
+                    <span>演示模式 · 支持体验一键导出学生错题重做卷</span>
                     <button
                       type="button"
                       className="btn-secondary sm"
-                      disabled={data.mistakes.length === 0}
-                      onClick={() => {
-                        const unmastered = data.mistakes.filter((m) => m.status !== "mastered");
-                        setPrintItems(unmastered.length > 0 ? unmastered : data.mistakes);
-                      }}
+                      onClick={() => setPrintItems(data.mistakes)}
                     >
                       <Printer size={15} />
                       导出错题重做卷
                     </button>
-                    <button
-                      type="button"
-                      className="btn-primary sm"
-                      disabled={copyingParentLink}
-                      onClick={() => void handleCopyStudentParentLink()}
-                    >
-                      {copyingParentLink ? (
-                        <LoaderCircle size={15} className="spin" />
-                      ) : (
-                        <HeartHandshake size={15} />
-                      )}
-                      复制家长查看链接
-                    </button>
                   </div>
-                </div>
-              )}
-
-              {!teacherUser && data.mistakes.length > 0 && (
-                <div className="teacher-student-toolbar">
-                  <span>演示模式 · 支持体验一键导出学生错题重做卷</span>
-                  <button
-                    type="button"
-                    className="btn-secondary sm"
-                    onClick={() => setPrintItems(data.mistakes)}
-                  >
-                    <Printer size={15} />
-                    导出错题重做卷
-                  </button>
-                </div>
+                </LiquidGlassSurface>
               )}
 
               {tab === "overview" && (() => {

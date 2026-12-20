@@ -6623,3 +6623,674 @@ html[data-splash-pending="1"] .splash-intro-overlay.is-idle {
     overflow: hidden;
   }
 }
+
+/* =====================================================================
+   Liquid Glass Surface (archisvaze/liquid-glass 光学折射层 + 降级高光)
+   & Gemini Ambient Light Glow + ChatGPT Minimalist Home Stage
+   ===================================================================== */
+.lg-surface {
+  position: relative;
+  isolation: isolate;
+  box-shadow:
+    0 18px 48px rgba(0, 0, 0, 0.36),
+    0 2px 10px rgba(0, 0, 0, 0.22);
+}
+
+[data-theme="light"] .lg-surface {
+  box-shadow:
+    0 18px 46px rgba(15, 23, 42, 0.09),
+    0 2px 10px rgba(15, 23, 42, 0.05);
+}
+
+.lg-surface-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  isolation: isolate;
+}
+
+.lg-surface-rim {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  border-radius: inherit;
+  pointer-events: none;
+  background: linear-gradient(
+    145deg,
+    rgba(255, 255, 255, 0.13) 0%,
+    rgba(255, 255, 255, 0.04) 48%,
+    rgba(255, 255, 255, 0.08) 100%
+  );
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.34),
+    inset 0 0 22px -6px rgba(255, 255, 255, 0.26);
+}
+
+[data-theme="light"] .lg-surface-rim {
+  background: linear-gradient(
+    145deg,
+    rgba(255, 255, 255, 0.72) 0%,
+    rgba(255, 255, 255, 0.44) 52%,
+    rgba(255, 255, 255, 0.62) 100%
+  );
+  border: 1px solid rgba(255, 255, 255, 0.88);
+  box-shadow:
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.96),
+    inset 0 0 20px -6px rgba(66, 133, 244, 0.14);
+}
+
+.lg-surface-content {
+  position: relative;
+  z-index: 2;
+}
+
+/* Gemini 氛围柔光场 + 底部停靠对话框舞台 */
+.gpt-home-stage {
+  position: relative;
+  min-height: calc(100dvh - 76px);
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  padding: 20px 20px max(28px, env(safe-area-inset-bottom, 28px));
+  overflow: hidden;
+}
+
+.gemini-ambient-field {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.gemini-orb {
+  position: absolute;
+  border-radius: 9999px;
+  filter: blur(92px);
+  will-change: transform, opacity;
+  opacity: 0.42;
+}
+
+.gemini-orb-blue {
+  width: 520px;
+  height: 420px;
+  top: 12%;
+  left: 50%;
+  transform: translateX(-68%);
+  background: radial-gradient(circle, rgba(66, 133, 244, 0.78) 0%, rgba(66, 133, 244, 0) 72%);
+  animation: geminiDriftA 20s ease-in-out infinite alternate;
+}
+
+.gemini-orb-cyan {
+  width: 460px;
+  height: 380px;
+  top: 22%;
+  left: 50%;
+  transform: translateX(-8%);
+  background: radial-gradient(circle, rgba(36, 193, 224, 0.68) 0%, rgba(36, 193, 224, 0) 72%);
+  animation: geminiDriftB 24s ease-in-out infinite alternate;
+}
+
+.gemini-orb-indigo {
+  width: 440px;
+  height: 360px;
+  top: 44%;
+  left: 50%;
+  transform: translateX(-48%);
+  background: radial-gradient(circle, rgba(124, 108, 255, 0.56) 0%, rgba(124, 108, 255, 0) 72%);
+  animation: geminiDriftC 22s ease-in-out infinite alternate;
+}
+
+.gemini-orb-rose {
+  width: 360px;
+  height: 300px;
+  top: 18%;
+  left: 50%;
+  transform: translateX(18%);
+  background: radial-gradient(circle, rgba(217, 101, 112, 0.42) 0%, rgba(217, 101, 112, 0) 72%);
+  animation: geminiDriftB 26s ease-in-out infinite alternate-reverse;
+}
+
+[data-theme="light"] .gemini-orb {
+  opacity: 0.34;
+  filter: blur(84px);
+}
+
+@keyframes geminiDriftA {
+  0% {
+    transform: translate3d(-68%, -10px, 0) scale(1);
+  }
+  100% {
+    transform: translate3d(-56%, 24px, 0) scale(1.1);
+  }
+}
+
+@keyframes geminiDriftB {
+  0% {
+    transform: translate3d(-8%, 12px, 0) scale(1);
+  }
+  100% {
+    transform: translate3d(-22%, -20px, 0) scale(1.08);
+  }
+}
+
+@keyframes geminiDriftC {
+  0% {
+    transform: translate3d(-48%, 0, 0) scale(0.98);
+  }
+  100% {
+    transform: translate3d(-36%, -18px, 0) scale(1.08);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gemini-orb {
+    animation: none;
+  }
+}
+
+/* 主舞台：标题浮于上中部柔光区，Liquid Glass 对话框稳稳停靠底部 */
+.gpt-home-center {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  max-width: 768px;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.gpt-home-hero {
+  width: 100%;
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding-bottom: 24px;
+}
+
+.gpt-home-headline {
+  margin: 0;
+  font-size: clamp(26px, 3.4vw, 34px);
+  font-weight: 500;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+  text-align: center;
+  color: var(--ink-primary);
+}
+
+.gpt-home-composer-wrap {
+  width: 100%;
+}
+
+.gpt-home-composer-form {
+  padding: 14px 16px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.gpt-home-thumb-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.gpt-home-thumb-box {
+  position: relative;
+  border-radius: 14px;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+}
+
+.gpt-home-thumb-box img {
+  display: block;
+  max-height: 112px;
+  max-width: 180px;
+  object-fit: contain;
+}
+
+.gpt-home-thumb-remove {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 22px;
+  height: 22px;
+  border-radius: 9999px;
+  background: rgba(0, 0, 0, 0.72);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.gpt-home-textarea {
+  width: 100%;
+  resize: none;
+  background: transparent;
+  border: 0;
+  outline: none;
+  font-size: 16px;
+  line-height: 1.55;
+  color: var(--ink-primary);
+  padding: 2px 4px;
+}
+
+.gpt-home-textarea::placeholder {
+  color: var(--ink-muted);
+}
+
+.gpt-home-composer-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.gpt-home-composer-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.gpt-home-plus-anchor {
+  position: relative;
+}
+
+.gpt-home-icon-circle {
+  width: 34px;
+  height: 34px;
+  border-radius: 9999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ink-primary);
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid var(--border);
+  transition: background 0.16s ease, transform 0.16s ease;
+}
+
+[data-theme="light"] .gpt-home-icon-circle {
+  background: rgba(0, 0, 0, 0.04);
+}
+
+.gpt-home-icon-circle:hover {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+[data-theme="light"] .gpt-home-icon-circle:hover {
+  background: rgba(0, 0, 0, 0.08);
+}
+
+.gpt-home-attach-popover {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 10px);
+  min-width: 196px;
+  padding: 6px;
+  border-radius: 16px;
+  background: var(--liquid-bg-strong);
+  backdrop-filter: blur(26px) saturate(1.7);
+  -webkit-backdrop-filter: blur(26px) saturate(1.7);
+  border: 1px solid var(--liquid-border);
+  box-shadow: var(--liquid-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  z-index: 30;
+}
+
+.gpt-home-attach-popover button {
+  width: 100%;
+  padding: 9px 11px;
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 13px;
+  color: var(--ink-primary);
+  text-align: left;
+  transition: background 0.14s ease;
+}
+
+.gpt-home-attach-popover button:hover {
+  background: var(--bg-subtle);
+}
+
+.gpt-home-tool-chip {
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 9999px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-secondary);
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--border);
+  transition: background 0.16s ease, color 0.16s ease, border-color 0.16s ease;
+}
+
+[data-theme="light"] .gpt-home-tool-chip {
+  background: rgba(255, 255, 255, 0.56);
+}
+
+.gpt-home-tool-chip:hover {
+  color: var(--ink-primary);
+  background: rgba(255, 255, 255, 0.13);
+}
+
+[data-theme="light"] .gpt-home-tool-chip:hover {
+  background: rgba(255, 255, 255, 0.88);
+}
+
+.gpt-home-tool-chip.is-mode {
+  color: var(--brand);
+  background: var(--brand-soft);
+  border-color: var(--brand-border);
+}
+
+.gpt-home-composer-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.gpt-home-demo-tag {
+  font-size: 11.5px;
+  padding: 3px 8px;
+  border-radius: 9999px;
+  background: var(--warn-soft);
+  color: var(--warn-ink);
+}
+
+.gpt-home-send-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: 9999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-subtle);
+  color: var(--ink-muted);
+  transition: background 0.16s ease, color 0.16s ease, transform 0.16s ease;
+}
+
+.gpt-home-send-btn.ready {
+  background: var(--ink-primary);
+  color: var(--bg-canvas);
+}
+
+.gpt-home-send-btn.ready:hover {
+  transform: scale(1.04);
+}
+
+/* 输入框下方 ChatGPT 极简玻璃胶囊行 */
+.gpt-home-chips {
+  margin-top: 18px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.gpt-home-pill {
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 9999px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-primary);
+  background: var(--liquid-bg);
+  backdrop-filter: blur(20px) saturate(1.65);
+  -webkit-backdrop-filter: blur(20px) saturate(1.65);
+  border: 1px solid var(--liquid-border);
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.22);
+  transition: transform 0.16s ease, background 0.16s ease, border-color 0.16s ease;
+}
+
+.gpt-home-pill:hover {
+  transform: translateY(-1px);
+  background: var(--liquid-bg-strong);
+}
+
+.gpt-home-pill.is-due {
+  border-color: rgba(255, 159, 10, 0.42);
+}
+
+.gpt-home-pill-count {
+  font-size: 11.5px;
+  font-family: var(--font-mono);
+  padding: 1px 6px;
+  border-radius: 9999px;
+  background: var(--bg-subtle);
+  color: var(--ink-secondary);
+}
+
+.gpt-home-pill-count.warn {
+  background: var(--warn-soft);
+  color: var(--warn-ink);
+}
+
+.pill-ico-brand {
+  color: var(--brand);
+}
+.pill-ico-warn {
+  color: var(--warn);
+}
+.pill-ico-ok {
+  color: var(--ok);
+}
+.pill-ico-muted {
+  color: var(--ink-secondary);
+}
+
+/* 底部克制待复盘轻卡片 */
+.gpt-home-urgent-wrap {
+  margin-top: 30px;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.gpt-home-urgent-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 4px;
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.gpt-home-urgent-head button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-secondary);
+  transition: color 0.15s ease;
+}
+
+.gpt-home-urgent-head button:hover {
+  color: var(--ink-primary);
+}
+
+.gpt-home-urgent-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 640px) {
+  .gpt-home-urgent-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.gpt-home-urgent-card {
+  text-align: left;
+  padding: 12px 14px;
+  border-radius: 18px;
+  background: var(--liquid-bg);
+  backdrop-filter: blur(20px) saturate(1.55);
+  -webkit-backdrop-filter: blur(20px) saturate(1.55);
+  border: 1px solid var(--liquid-border);
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.2);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transition: transform 0.16s ease, background 0.16s ease;
+}
+
+.gpt-home-urgent-card:hover {
+  transform: translateY(-1px);
+  background: var(--liquid-bg-strong);
+}
+
+.gpt-home-urgent-top {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.gpt-home-urgent-subj {
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 7px;
+  background: var(--brand-soft);
+  color: var(--brand);
+  flex-shrink: 0;
+}
+
+.gpt-home-urgent-topic {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+}
+
+.gpt-home-urgent-badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 9999px;
+  background: var(--bg-subtle);
+  color: var(--ink-secondary);
+  flex-shrink: 0;
+}
+
+.gpt-home-urgent-badge.warn {
+  background: var(--warn-soft);
+  color: var(--warn-ink);
+}
+
+.gpt-home-urgent-badge.brand {
+  background: var(--brand-soft);
+  color: var(--brand);
+}
+
+.gpt-home-urgent-desc {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* =====================================================================
+   Teacher Portal (/teacher) — Liquid Glass + Gemini Ambient Glow 视觉同步
+   ===================================================================== */
+.teacher-shell {
+  position: relative;
+}
+
+.teacher-shell .sidebar,
+.teacher-shell .main-col {
+  position: relative;
+  z-index: 1;
+}
+
+.teacher-shell .sidebar {
+  background: var(--glass-sidebar);
+  backdrop-filter: blur(28px) saturate(1.65);
+  -webkit-backdrop-filter: blur(28px) saturate(1.65);
+  border-right: 1px solid var(--liquid-border);
+}
+
+.teacher-shell .topbar {
+  background: var(--liquid-bg);
+  backdrop-filter: blur(24px) saturate(1.7);
+  -webkit-backdrop-filter: blur(24px) saturate(1.7);
+  border-bottom: 1px solid var(--liquid-border);
+}
+
+.teacher-shell .panel,
+.teacher-shell .ios-reminder-tile {
+  background: var(--liquid-bg);
+  backdrop-filter: blur(22px) saturate(1.65);
+  -webkit-backdrop-filter: blur(22px) saturate(1.65);
+  border: 1px solid var(--liquid-border);
+  box-shadow:
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.24),
+    0 12px 32px rgba(0, 0, 0, 0.18);
+}
+
+[data-theme="light"] .teacher-shell .panel,
+[data-theme="light"] .teacher-shell .ios-reminder-tile {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.92),
+    0 10px 28px rgba(15, 23, 42, 0.06);
+}
+
+.teacher-shell .student-switcher,
+.teacher-shell .ios-circle-btn,
+.teacher-shell .chip,
+.teacher-shell .role-link-btn,
+.teacher-shell .key-status-btn {
+  background: var(--liquid-bg);
+  backdrop-filter: blur(18px) saturate(1.6);
+  -webkit-backdrop-filter: blur(18px) saturate(1.6);
+  border: 1px solid var(--liquid-border);
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.2);
+}
+
+.teacher-shell .chip.active {
+  background: var(--brand);
+  border-color: var(--brand);
+  color: #ffffff;
+}
+
+.teacher-shell .teacher-toolbar-glass {
+  margin-bottom: 18px;
+}
+
+.teacher-shell .teacher-student-toolbar {
+  margin-bottom: 0;
+  background: transparent;
+  border: 0;
+  padding: 13px 16px;
+}
+
+

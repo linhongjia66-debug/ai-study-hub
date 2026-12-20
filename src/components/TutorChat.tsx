@@ -48,7 +48,12 @@ export function TutorChat({
   mistakes: MistakeItem[];
   settings: AiSettings;
   hasServerKey: boolean;
-  pendingAutoPrompt?: { id: number; text: string; mode: TutorMode } | null;
+  pendingAutoPrompt?: {
+    id: number;
+    text: string;
+    mode: TutorMode;
+    imageDataUrl?: string;
+  } | null;
   onAutoPromptConsumed?: () => void;
   onSelectThread: (id: string) => void;
   onCreateThread: (mode: TutorMode) => void;
@@ -78,14 +83,18 @@ export function TutorChat({
   useEffect(() => {
     if (
       pendingAutoPrompt &&
-      pendingAutoPrompt.text.trim() &&
+      (pendingAutoPrompt.text.trim() || pendingAutoPrompt.imageDataUrl) &&
       pendingAutoPrompt.id !== consumedAutoIdRef.current &&
       activeThread &&
       !streaming
     ) {
       consumedAutoIdRef.current = pendingAutoPrompt.id;
       onAutoPromptConsumed?.();
-      void sendMessage(pendingAutoPrompt.text, pendingAutoPrompt.mode);
+      void sendMessage(
+        pendingAutoPrompt.text,
+        pendingAutoPrompt.mode,
+        pendingAutoPrompt.imageDataUrl
+      );
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingAutoPrompt, activeThread?.id]);
@@ -104,15 +113,20 @@ export function TutorChat({
     }
   }
 
-  async function sendMessage(overrideText?: string, overrideMode?: TutorMode) {
+  async function sendMessage(
+    overrideText?: string,
+    overrideMode?: TutorMode,
+    overrideImg?: string
+  ) {
     if (!activeThread || streaming) return;
-    const text = (overrideText ?? input).trim();
-    const img = overrideText ? "" : pendingImg;
+    const isOverride = overrideText !== undefined || overrideImg !== undefined;
+    const text = (overrideText !== undefined ? overrideText : input).trim();
+    const img = overrideImg !== undefined ? overrideImg : isOverride ? "" : pendingImg;
     if (!text && !img) return;
 
     const mode: TutorMode = overrideMode || activeThread.mode;
     setChatError("");
-    if (!overrideText) {
+    if (!isOverride) {
       setInput("");
       setPendingImg("");
     }

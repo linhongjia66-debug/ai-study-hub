@@ -138,7 +138,7 @@ export async function POST(req: Request) {
           indexLabel: (d.indexLabel || `第 ${idx + 1} 题`).trim(),
           bbox: clampBox(d.bbox),
           summary: (d.summary || `题目 ${idx + 1}`).trim().slice(0, 60),
-          subject: normalizeSubject(d.subject, "物理"),
+          subject: normalizeSubject(d.subject, "其他"),
           statusGuess,
           hasRedMark: d.hasRedMark ?? (statusGuess === "wrong" || statusGuess === "corrected"),
           hasOptions: d.hasOptions,

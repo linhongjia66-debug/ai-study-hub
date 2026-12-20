@@ -1,20 +1,35 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   ArrowUpRight,
   BookMarked,
-  Camera,
+  Bot,
   Check,
+  FileSpreadsheet,
+  Flame,
   GraduationCap,
-  Link2,
+  Heart,
+  HeartHandshake,
   MessageCircle,
-  Settings,
+  PanelLeft,
+  Search,
   Sparkles,
+  SquarePen,
+  Target,
   UserCheck,
-  UserCircle2,
+  X,
 } from "lucide-react";
+import { latexToReadablePreview } from "@/lib/math-markdown";
+import { buildLocalStudentProfile } from "@/lib/paper-assembler";
+import {
+  applyReviewRating,
+  buildTodayQueue,
+  recordStudyActivityDate,
+  withInitialReviewSchedule,
+} from "@/lib/review-scheduler";
 import {
   exportWorkspaceJson,
   loadWorkspace,
@@ -23,44 +38,107 @@ import {
   saveWorkspace,
 } from "@/lib/storage";
 import { AuthGateModal } from "./AuthGateModal";
+import { EnglishAgentWorkspace } from "./EnglishAgentWorkspace";
 import { MistakeBook } from "./MistakeBook";
+import { PaperAnalyzer } from "./PaperAnalyzer";
 import { PracticeStudio } from "./PracticeStudio";
-import { ScanWorkspace } from "./ScanWorkspace";
 import { SettingsModal } from "./SettingsModal";
+import { StudentProfileHub } from "./StudentProfileHub";
 import { SystemMenuSheet } from "./SystemMenuSheet";
 import { ThemeToggle } from "./ThemeToggle";
+import { TodayReviewFlow } from "./TodayReviewFlow";
 import { TutorChat } from "./TutorChat";
 import { readStoredTheme } from "@/lib/theme";
 import {
   DEFAULT_SETTINGS,
+  type AssembledPaper,
   type AuthUser,
   type BoundPeer,
   type ChatThread,
+  type EnglishAgentMessage,
+  type EnglishErrorMemoryItem,
+  type EnglishGradeTrack,
+  type EssayReviewRecord,
   type GeneratedQuestion,
   type MainTab,
   type MistakeItem,
   type MistakeStatus,
-  type ScanHistoryItem,
-  type ScannedCandidate,
+  type PaperAnalysisRecord,
+  type ReviewSelfRating,
+  type StudentProfile,
   type StudyWorkspaceData,
+  type Subject,
   type TutorMode,
 } from "@/types/study";
 
-const MODULE_ONE_ITEMS: { id: MainTab; label: string; shortLabel: string; icon: typeof Camera }[] = [
-  { id: "scan", label: "拍题搜题", shortLabel: "搜题", icon: Camera },
-];
+// 模块级单飞缓存，避免 React StrictMode 双挂载或短时重挂载导致 /api/ai/test 与 /api/auth/me 重复请求
+let aiTestProbePromise: Promise<{ serverKeyConfigured?: boolean }> | null = null;
+function probeServerAiStatus(): Promise<{ serverKeyConfigured?: boolean }> {
+  if (!aiTestProbePromise) {
+    aiTestProbePromise = fetch("/api/ai/test")
+      .then((r) => r.json() as Promise<{ serverKeyConfigured?: boolean }>)
+      .catch(() => {
+        aiTestProbePromise = null;
+        return {};
+      });
+  }
+  return aiTestProbePromise;
+}
 
-const MODULE_TWO_ITEMS: { id: MainTab; label: string; shortLabel: string; icon: typeof Camera }[] = [
-  { id: "mistakes", label: "自动错题本", shortLabel: "错题本", icon: BookMarked },
-  { id: "practice", label: "AI 精准出题", shortLabel: "AI出题", icon: Sparkles },
-  { id: "chat", label: "DeepSeek 问答", shortLabel: "问答", icon: MessageCircle },
-];
+let authMeInFlight: {
+  ts: number;
+  promise: Promise<{
+    user?: AuthUser | null;
+    peers?: BoundPeer[];
+    storageDriver?: string;
+  }>;
+} | null = null;
 
-const ALL_NAV_ITEMS = [...MODULE_ONE_ITEMS, ...MODULE_TWO_ITEMS];
+function fetchAuthMeDeduped() {
+  const now = Date.now();
+  if (authMeInFlight && now - authMeInFlight.ts < 800) {
+    return authMeInFlight.promise;
+  }
+  const promise = fetch("/api/auth/me")
+    .then(
+      (r) =>
+        r.json() as Promise<{
+          user?: AuthUser | null;
+          peers?: BoundPeer[];
+          storageDriver?: string;
+        }>
+    )
+    .finally(() => {
+      setTimeout(() => {
+        if (authMeInFlight?.promise === promise) {
+          authMeInFlight = null;
+        }
+      }, 400);
+    });
+  authMeInFlight = { ts: now, promise };
+  return promise;
+}
+
+function formatAvatarText(displayName?: string): string {
+  const name = (displayName || "").trim();
+  if (!name) return "学";
+  // 纯数字账号（如手机号或学号 123456）取后两位，避免只显示一个孤零零的 "1"
+  if (/^\d+$/.test(name)) {
+    return name.length <= 2 ? name : name.slice(-2);
+  }
+  // 含中文优先取第一个汉字
+  const zhMatch = name.match(/[\u4e00-\u9fa5]/);
+  if (zhMatch) return zhMatch[0];
+  // 英文/字母账号取前两个字母大写
+  const letters = name.replace(/[^a-zA-Z0-9]/g, "");
+  return (letters.slice(0, 2) || name.slice(0, 1)).toUpperCase();
+}
 
 export function StudyApp() {
+  const router = useRouter();
   const [data, setData] = useState<StudyWorkspaceData | null>(null);
-  const [tab, setTab] = useState<MainTab>("scan");
+  const [authChecked, setAuthChecked] = useState(false);
+  const [tab, setTab] = useState<MainTab>("english");
   const [activeThreadId, setActiveThreadId] = useState("");
   const [preselectMistakeId, setPreselectMistakeId] = useState<string | undefined>();
   const [showSettings, setShowSettings] = useState(false);
@@ -73,9 +151,93 @@ export function StudyApp() {
   const [storageDriver, setStorageDriver] = useState("local-file");
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [showSystemMenu, setShowSystemMenu] = useState(false);
+  const [showTodayFlow, setShowTodayFlow] = useState(false);
+  const [keyboardOpen, setKeyboardOpen] = useState(false);
+  const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const [desktopRailCollapsed, setDesktopRailCollapsed] = useState(false);
+  const [showDrawerSearch, setShowDrawerSearch] = useState(false);
+  const [drawerQuery, setDrawerQuery] = useState("");
+  const [selectedMistakeIdFromDrawer, setSelectedMistakeIdFromDrawer] = useState<string | undefined>();
+  const [pendingAutoPrompt, setPendingAutoPrompt] = useState<{
+    id: number;
+    text: string;
+    mode: TutorMode;
+  } | null>(null);
   const [scrolled, setScrolled] = useState(false);
   const [syncState, setSyncState] = useState<"local" | "syncing" | "synced">("local");
   const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const lockViewport = mobileDrawerOpen;
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const html = document.documentElement;
+    const body = document.body;
+    const vv = window.visualViewport;
+    const timers: number[] = [];
+
+    const syncViewport = () => {
+      if (vv) {
+        const h = Math.round(vv.height);
+        const top = Math.max(0, Math.round(vv.offsetTop));
+        html.style.setProperty("--app-vvh", `${h}px`);
+        html.style.setProperty("--app-vvt", `${top}px`);
+        const isKb = window.innerHeight - vv.height > 110;
+        setKeyboardOpen(isKb);
+        if (lockViewport && window.scrollY !== 0) {
+          window.scrollTo(0, 0);
+        }
+      } else {
+        html.style.setProperty("--app-vvh", `${window.innerHeight}px`);
+        html.style.setProperty("--app-vvt", "0px");
+        setKeyboardOpen(false);
+      }
+    };
+
+    const scheduleBurstSync = () => {
+      syncViewport();
+      [60, 180, 360].forEach((ms) => {
+        const id = window.setTimeout(syncViewport, ms);
+        timers.push(id);
+      });
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (!lockViewport) return;
+      // 仅允许侧边抽屉内部列表滚动，其余空态区域完全锁死防 Safari 橡皮筋晃动
+      const target = e.target as HTMLElement | null;
+      if (target?.closest(".gpt-sidebar-scroll")) return;
+      e.preventDefault();
+    };
+
+    if (lockViewport) {
+      html.classList.add("gpt-body-locked");
+      body.classList.add("gpt-body-locked");
+      window.scrollTo(0, 0);
+      setScrolled(false);
+    } else {
+      html.classList.remove("gpt-body-locked");
+      body.classList.remove("gpt-body-locked");
+    }
+
+    syncViewport();
+    vv?.addEventListener("resize", syncViewport);
+    vv?.addEventListener("scroll", syncViewport);
+    window.addEventListener("resize", syncViewport);
+    window.addEventListener("studyhub-viewport-sync", scheduleBurstSync);
+    document.addEventListener("touchmove", onTouchMove, { passive: false });
+
+    return () => {
+      timers.forEach((id) => window.clearTimeout(id));
+      vv?.removeEventListener("resize", syncViewport);
+      vv?.removeEventListener("scroll", syncViewport);
+      window.removeEventListener("resize", syncViewport);
+      window.removeEventListener("studyhub-viewport-sync", scheduleBurstSync);
+      document.removeEventListener("touchmove", onTouchMove);
+      html.classList.remove("gpt-body-locked");
+      body.classList.remove("gpt-body-locked");
+    };
+  }, [lockViewport]);
 
   useEffect(() => {
     const onScroll = () => setScrolled(window.scrollY > 36);
@@ -83,6 +245,12 @@ export function StudyApp() {
     window.addEventListener("scroll", onScroll, { passive: true });
     return () => window.removeEventListener("scroll", onScroll);
   }, []);
+
+  // 跨模块切换时自动将页面滚回顶部，避免切进错题本/出题页时顶部搜索栏被滚出视口
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: "instant" as ScrollBehavior });
+    setScrolled(false);
+  }, [tab]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = readStoredTheme();
@@ -92,12 +260,7 @@ export function StudyApp() {
       if (!active) return;
 
       try {
-        const meRes = await fetch("/api/auth/me");
-        const meJson = (await meRes.json()) as {
-          user?: AuthUser | null;
-          peers?: BoundPeer[];
-          storageDriver?: string;
-        };
+        const meJson = await fetchAuthMeDeduped();
         if (active && meJson.storageDriver) setStorageDriver(meJson.storageDriver);
         if (active && meJson.user && meJson.user.role === "student") {
           setAuthUser(meJson.user);
@@ -113,34 +276,38 @@ export function StudyApp() {
               setData(merged);
               setActiveThreadId(merged.threads[0]?.id || "");
               setSyncState("synced");
+              setAuthChecked(true);
               return;
             }
           }
+          if (active) {
+            setData(localWs);
+            setActiveThreadId(localWs.threads[0]?.id || "");
+            setAuthChecked(true);
+          }
+          return;
         }
       } catch {
-        // 探测登录态失败时平滑回退本地模式
+        // 探测失败按未验证处理，统一回到门户验证页
       }
 
       if (active) {
-        setData(localWs);
-        setActiveThreadId(localWs.threads[0]?.id || "");
+        setAuthChecked(true);
+        router.replace("/?client=student");
       }
     }
 
     void bootstrap();
 
-    fetch("/api/ai/test")
-      .then((r) => r.json() as Promise<{ serverKeyConfigured?: boolean }>)
-      .then((info) => {
-        if (active && info.serverKeyConfigured) setHasServerKey(true);
-      })
-      .catch(() => {});
+    void probeServerAiStatus().then((info) => {
+      if (active && info.serverKeyConfigured) setHasServerKey(true);
+    });
 
     return () => {
       active = false;
       if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
     };
-  }, []);
+  }, [router]);
 
   useEffect(() => {
     if (!toast) return;
@@ -162,6 +329,8 @@ export function StudyApp() {
             practices: nextData.practices,
             threads: nextData.threads,
             scanHistory: nextData.scanHistory || [],
+            studyActivityDates: nextData.studyActivityDates || [],
+            parentMessages: nextData.parentMessages || [],
             settings: { ...nextData.settings, apiKey: "" },
           }),
         });
@@ -260,205 +429,660 @@ export function StudyApp() {
     setTab("chat");
   }
 
-  if (!data) {
+  const todayQueue = useMemo(() => {
+    if (!data) return null;
+    return buildTodayQueue(data);
+  }, [data]);
+
+  function handleMarkTeacherNoteRead(mistakeId: string) {
+    const nowIso = new Date().toISOString();
+    updateData((prev) => ({
+      ...prev,
+      mistakes: prev.mistakes.map((m) =>
+        m.id === mistakeId ? { ...m, teacherNoteReadAt: nowIso } : m
+      ),
+      studyActivityDates: recordStudyActivityDate(prev.studyActivityDates),
+    }));
+    setToast("已向老师发送「我看懂了」回执。");
+  }
+
+  function handleRateMistake(mistakeId: string, rating: ReviewSelfRating): string {
+    let summary = "已更新复习排程。";
+    const now = new Date();
+    updateData((prev) => ({
+      ...prev,
+      mistakes: prev.mistakes.map((m) => {
+        if (m.id !== mistakeId) return m;
+        const res = applyReviewRating(m, rating, now);
+        summary = res.nextSummary;
+        return res.updated;
+      }),
+      studyActivityDates: recordStudyActivityDate(prev.studyActivityDates, now),
+    }));
+    return summary;
+  }
+
+  function handleSelfCheckPractice(q: GeneratedQuestion, isCorrect: boolean) {
+    const now = new Date();
+    const nowIso = now.toISOString();
+    updateData((prev) => ({
+      ...prev,
+      practices: prev.practices.map((p) =>
+        p.id === q.id
+          ? {
+              ...p,
+              userAnswer: p.userAnswer || "（纸上完成 · 对照答案自评）",
+              answerMode: "self_check",
+              isCorrect,
+              aiFeedback: isCorrect
+                ? "已在今日攻克流中自评「独立做对」，同步累计掌握进度。"
+                : "已自评「需订正」，建议稍后结合解析巩固或收进错题本。",
+              gradedAt: nowIso,
+            }
+          : p
+      ),
+      mistakes: q.fromMistakeId
+        ? prev.mistakes.map((m) => {
+            if (m.id !== q.fromMistakeId) return m;
+            const practiceCount = m.practiceCount + 1;
+            const correctCount = m.correctCount + (isCorrect ? 1 : 0);
+            const nextStatus: MistakeStatus =
+              isCorrect && correctCount >= 2
+                ? "mastered"
+                : m.status === "unreviewed"
+                  ? "practicing"
+                  : m.status;
+            return {
+              ...m,
+              practiceCount,
+              correctCount,
+              status: nextStatus,
+              lastReviewedAt: nowIso,
+            };
+          })
+        : prev.mistakes,
+      studyActivityDates: recordStudyActivityDate(prev.studyActivityDates, now),
+    }));
+  }
+
+  function handleMarkParentMessageRead(msgId: string) {
+    const nowIso = new Date().toISOString();
+    updateData((prev) => ({
+      ...prev,
+      parentMessages: (prev.parentMessages || []).map((m) =>
+        m.id === msgId ? { ...m, readAt: nowIso } : m
+      ),
+    }));
+  }
+
+  if (!authChecked || !authUser || !data || !todayQueue) {
     return (
       <div className="loading-screen">
         <GraduationCap size={32} />
-        <p>正在加载学习工作台…</p>
+        <p>{authChecked && !authUser ? "正在前往受邀验证入口…" : "正在验证学生身份…"}</p>
       </div>
     );
   }
 
   const isLiveAi = !!data.settings.apiKey.trim() || hasServerKey;
-  const unmasteredCount = data.mistakes.filter((m) => m.status !== "mastered").length;
+  const dueMistakeCount = todayQueue.totalDueMistakes;
+
+  const qLower = drawerQuery.trim().toLowerCase();
+  const pinnedMistakes = data.mistakes
+    .filter((m) => {
+      const isHighlight =
+        (Boolean(m.teacherNote) && !m.teacherNoteReadAt) ||
+        todayQueue.dueMistakes.some((d) => d.id === m.id);
+      if (!isHighlight) return false;
+      if (!qLower) return true;
+      return (
+        m.topic.toLowerCase().includes(qLower) ||
+        m.subject.toLowerCase().includes(qLower) ||
+        m.stem.toLowerCase().includes(qLower)
+      );
+    })
+    .slice(0, 4);
+
+  const recentThreads = data.threads
+    .filter((t) => {
+      if (!qLower) return true;
+      return t.title.toLowerCase().includes(qLower);
+    })
+    .slice(0, 6);
+
+  function closeMobileDrawer() {
+    setMobileDrawerOpen(false);
+  }
+
+  function goEnglishHome() {
+    setTab("english");
+    closeMobileDrawer();
+  }
+
+  const currentTabTitle =
+    tab === "english"
+      ? "英语提分 Agent"
+      : tab === "paper"
+        ? "全科试卷分析"
+        : tab === "profile"
+          ? "学情画像与组卷"
+          : tab === "mistakes"
+            ? "错题档案"
+            : tab === "practice"
+              ? "AI 精准出题"
+              : "AI 导师问答";
 
   return (
-    <div className="app-shell">
-      <aside className="sidebar">
-        <div className="brand">
-          <div className="brand-mark">
-            <GraduationCap size={22} />
+    <div
+      className={`app-shell gpt-shell ${mobileDrawerOpen ? "gpt-drawer-open" : ""} ${
+        desktopRailCollapsed ? "gpt-rail-collapsed" : ""
+      } ${lockViewport ? "gpt-viewport-lock" : ""} ${keyboardOpen ? "gpt-keyboard-open" : ""}`}
+    >
+      {/* 左侧推开式抽屉（手机/平板竖屏） & 可折叠常驻侧栏（平板横屏/桌面） */}
+      <aside className="sidebar gpt-sidebar" aria-label="主导航侧边栏">
+        <div className="gpt-sidebar-scroll">
+          <div className="gpt-sidebar-head">
+            <button type="button" className="gpt-brand-title" onClick={goEnglishHome}>
+              英语提分台
+            </button>
+            <div className="gpt-sidebar-head-actions">
+              <button
+                type="button"
+                className="gpt-glass-circle sm"
+                title="搜索错题与记录"
+                aria-label="搜索错题与记录"
+                onClick={() => setShowDrawerSearch((v) => !v)}
+              >
+                <Search size={16} />
+              </button>
+              <button
+                type="button"
+                className="gpt-glass-circle sm gpt-desktop-only"
+                title="收起侧边栏"
+                aria-label="收起侧边栏"
+                onClick={() => setDesktopRailCollapsed(true)}
+              >
+                <PanelLeft size={16} />
+              </button>
+            </div>
           </div>
-          <div>
-            <strong>高中 AI 错题学习台</strong>
-            <span>拍搜解疑 · 个性化深度学习</span>
+
+          {showDrawerSearch && (
+            <div className="gpt-drawer-search">
+              <Search size={14} />
+              <input
+                value={drawerQuery}
+                onChange={(e) => setDrawerQuery(e.target.value)}
+                placeholder="搜索错题、知识点或对话…"
+                autoFocus
+              />
+              {drawerQuery && (
+                <button
+                  type="button"
+                  aria-label="清空搜索"
+                  onClick={() => setDrawerQuery("")}
+                >
+                  <X size={14} />
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* 核心 4 项聚焦导航：初高中英语 Agent + 全科试卷分析 + 学情画像与题库组卷 + 错题档案 */}
+          <nav className="gpt-nav-list" aria-label="核心学习功能">
+            <button
+              type="button"
+              className={`gpt-nav-row ${tab === "english" ? "active" : ""}`}
+              onClick={() => {
+                setTab("english");
+                closeMobileDrawer();
+              }}
+            >
+              <Bot size={19} />
+              <span>英语提分 Agent</span>
+              {(data.englishErrorMemory?.filter((e) => e.status !== "resolved").length || 0) > 0 && (
+                <span className="gpt-nav-meta">
+                  {data.englishErrorMemory!.filter((e) => e.status !== "resolved").length} 项
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              className={`gpt-nav-row ${tab === "paper" ? "active" : ""}`}
+              onClick={() => {
+                setTab("paper");
+                closeMobileDrawer();
+              }}
+            >
+              <FileSpreadsheet size={19} />
+              <span>全科试卷分析</span>
+              {(data.paperAnalyses?.length || 0) > 0 && (
+                <span className="gpt-nav-meta">{data.paperAnalyses!.length}</span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              className={`gpt-nav-row ${tab === "profile" ? "active" : ""}`}
+              onClick={() => {
+                setTab("profile");
+                closeMobileDrawer();
+              }}
+            >
+              <Target size={19} />
+              <span>学情画像与组卷</span>
+              {(data.studentProfile?.weaknesses.length || 0) > 0 && (
+                <span className="gpt-nav-meta warn">{data.studentProfile!.weaknesses.length}</span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              className={`gpt-nav-row ${tab === "mistakes" ? "active" : ""}`}
+              onClick={() => {
+                setTab("mistakes");
+                closeMobileDrawer();
+              }}
+            >
+              <BookMarked size={19} />
+              <span>错题档案</span>
+              {data.mistakes.length > 0 && (
+                <span className="gpt-nav-meta">
+                  {dueMistakeCount > 0 ? `${dueMistakeCount}/${data.mistakes.length}` : data.mistakes.length}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              className="gpt-nav-row"
+              onClick={() => {
+                closeMobileDrawer();
+                if (todayQueue.totalPendingCount > 0) {
+                  setShowTodayFlow(true);
+                } else {
+                  setToast("今日到期任务已全部清零！");
+                }
+              }}
+            >
+              <Flame size={19} />
+              <span>今日攻克</span>
+              {todayQueue.totalPendingCount > 0 && (
+                <span className="gpt-nav-meta warn">{todayQueue.totalPendingCount} 到期</span>
+              )}
+            </button>
+          </nav>
+
+          {/* 置顶 / 重点错题分组 */}
+          {pinnedMistakes.length > 0 && (
+            <div className="gpt-drawer-section">
+              <div className="gpt-drawer-section-label">重点 / 置顶错题</div>
+              {pinnedMistakes.map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  className="gpt-drawer-thread-row"
+                  onClick={() => {
+                    setSelectedMistakeIdFromDrawer(m.id);
+                    setTab("mistakes");
+                    closeMobileDrawer();
+                  }}
+                >
+                  <MessageCircle size={15} />
+                  <span>
+                    {m.subject} · {m.topic}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+
+          {/* 最近导师对话分组 */}
+          <div className="gpt-drawer-section">
+            <div className="gpt-drawer-section-label">最近</div>
+            {recentThreads.length === 0 ? (
+              <div className="gpt-drawer-empty">暂无最近对话记录</div>
+            ) : (
+              recentThreads.map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  className={`gpt-drawer-thread-row ${
+                    tab === "chat" && activeThreadId === t.id ? "active" : ""
+                  }`}
+                  onClick={() => {
+                    setActiveThreadId(t.id);
+                    setTab("chat");
+                    closeMobileDrawer();
+                  }}
+                >
+                  <span>{latexToReadablePreview(t.title)}</span>
+                </button>
+              ))
+            )}
+          </div>
+
+          {/* 教师端 / 家长端轻量跳转 */}
+          <div className="gpt-drawer-section gpt-drawer-roles">
+            <div className="gpt-drawer-section-label">客户端切换</div>
+            <Link href="/?switch=1" className="gpt-drawer-role-link" onClick={closeMobileDrawer}>
+              <Sparkles size={15} />
+              <span>切换客户端入口</span>
+              <ArrowUpRight size={14} />
+            </Link>
+            <Link href="/?client=teacher" className="gpt-drawer-role-link" onClick={closeMobileDrawer}>
+              <UserCheck size={15} />
+              <span>教师工作台</span>
+              <ArrowUpRight size={14} />
+            </Link>
+            <Link href="/?client=parent" className="gpt-drawer-role-link" onClick={closeMobileDrawer}>
+              <HeartHandshake size={15} />
+              <span>家长陪伴端</span>
+              <ArrowUpRight size={14} />
+            </Link>
           </div>
         </div>
 
-        <nav className="side-nav" aria-label="主导航">
-          <div className="nav-group-label">模块一 · 日常拍搜</div>
-          {MODULE_ONE_ITEMS.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              className={`nav-btn ${tab === item.id ? "active" : ""}`}
-              onClick={() => setTab(item.id)}
-            >
-              <item.icon size={19} />
-              <span>{item.label}</span>
-            </button>
-          ))}
-
-          <div className="nav-group-label" style={{ marginTop: 10 }}>
-            模块二 · 个性化攻克
-          </div>
-          {MODULE_TWO_ITEMS.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              className={`nav-btn ${tab === item.id ? "active" : ""}`}
-              onClick={() => setTab(item.id)}
-            >
-              <item.icon size={19} />
-              <span>{item.label}</span>
-              {item.id === "mistakes" && unmasteredCount > 0 && (
-                <span className="nav-badge">{unmasteredCount}</span>
-              )}
-            </button>
-          ))}
-        </nav>
-
-        <div className="sidebar-footer">
+        {/* 抽屉底部悬空双控件：左下蓝胶囊「新拍题」 + 右下液态玻璃头像圆环 */}
+        <div className="gpt-sidebar-floating-footer">
           <button
             type="button"
-            className="role-link-btn"
-            onClick={() => setShowAuthModal(true)}
+            className="gpt-drawer-fab"
+            onClick={() => {
+              setTab("paper");
+              closeMobileDrawer();
+            }}
           >
-            <UserCircle2 size={16} />
-            <span>
-              {authUser
-                ? `${authUser.displayName}（${peers.length} 位老师）`
-                : "学生登录 / 绑定老师"}
-            </span>
-            <Link2 size={15} />
+            <SquarePen size={16} />
+            <span>传试卷</span>
           </button>
-
-          <Link href="/teacher" className="role-link-btn">
-            <UserCheck size={16} />
-            <span>教师工作台</span>
-            <ArrowUpRight size={15} />
-          </Link>
-
           <button
             type="button"
-            className="key-status-btn"
-            onClick={() => setShowSettings(true)}
+            className="gpt-glass-circle gpt-avatar-ring"
+            title="账户、设置、笔迹约定与外观"
+            aria-label="打开账户与设置选单"
+            onClick={() => {
+              closeMobileDrawer();
+              setShowSystemMenu(true);
+            }}
           >
-            <span className={`status-dot ${isLiveAi ? "live" : ""}`} />
-            <div>
-              <strong>{isLiveAi ? "DeepSeek 已接入" : "演示模式（未填 Key）"}</strong>
-              <span>{isLiveAi ? data.settings.chatModel : "点击填入 API Key"}</span>
-            </div>
-            <Settings size={16} />
+            <span className="gpt-avatar-dot">
+              {formatAvatarText(authUser?.displayName || authUser?.username)}
+            </span>
           </button>
         </div>
       </aside>
 
-      <div className="main-col">
-        <header className={`topbar ${scrolled || tab === "chat" ? "scrolled" : ""}`}>
-          <div className="topbar-title-wrap">
-            <span className="topbar-nav-title">
-              {ALL_NAV_ITEMS.find((n) => n.id === tab)?.label}
-            </span>
+      {/* 主视图（手机端展开抽屉时整体向右圆角推开） */}
+      <div className="main-col gpt-main-col">
+        {mobileDrawerOpen && (
+          <div
+            className="gpt-peek-close"
+            aria-label="关闭侧边抽屉"
+            onClick={closeMobileDrawer}
+          />
+        )}
+
+        {/* 顶部极简悬浮液态玻璃三控件（1:1 像素级对齐原版：左钮 + 紧贴胶囊，右侧独立圆钮） */}
+        <header className={`topbar gpt-topbar ${scrolled || tab === "chat" ? "scrolled" : ""}`}>
+          <div className="gpt-topbar-left">
+            <button
+              type="button"
+              className="gpt-glass-circle gpt-mobile-only"
+              aria-label="展开侧边抽屉"
+              onClick={() => setMobileDrawerOpen((v) => !v)}
+            >
+              <svg
+                width="19"
+                height="19"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.4"
+                strokeLinecap="round"
+                aria-hidden="true"
+              >
+                <line x1="4.5" y1="9" x2="19.5" y2="9" />
+                <line x1="4.5" y1="15" x2="12.5" y2="15" />
+              </svg>
+            </button>
+
+            {desktopRailCollapsed && (
+              <button
+                type="button"
+                className="gpt-glass-circle gpt-desktop-only"
+                title="展开侧边栏"
+                aria-label="展开侧边栏"
+                onClick={() => setDesktopRailCollapsed(false)}
+              >
+                <PanelLeft size={18} />
+              </button>
+            )}
+
+            {tab === "english" ? (
+              <button
+                type="button"
+                className="gpt-glass-pill"
+                onClick={() => setTab("profile")}
+              >
+                <Target size={15} />
+                <span>
+                  {todayQueue.totalPendingCount > 0
+                    ? `今日攻克 · ${todayQueue.totalPendingCount} 题`
+                    : "初高中英语提分台"}
+                </span>
+              </button>
+            ) : (
+              <span className="gpt-page-title">{currentTabTitle}</span>
+            )}
           </div>
-          <div className="topbar-right">
-            <div className="hide-xs">
+
+          <div className="gpt-topbar-right">
+            <div className="gpt-desktop-only">
               <ThemeToggle />
             </div>
             <button
               type="button"
-              className="ios-circle-btn"
-              title="账户、6 位邀请码与系统选单"
-              aria-label="打开账户与系统选单"
-              onClick={() => setShowSystemMenu(true)}
+              className="gpt-glass-circle"
+              title={tab === "english" ? "上传全科试卷分析" : "返回英语提分 Agent"}
+              aria-label={tab === "english" ? "上传全科试卷分析" : "返回英语提分 Agent"}
+              onClick={() => {
+                if (tab === "english") {
+                  setTab("paper");
+                } else {
+                  goEnglishHome();
+                }
+              }}
             >
-              {authUser ? (
-                <span style={{ fontSize: 14, fontWeight: 700 }}>
-                  {authUser.displayName.slice(0, 1).toUpperCase()}
-                </span>
-              ) : (
-                <UserCircle2 size={19} />
-              )}
-              {(authUser || isLiveAi) && <span className="ios-circle-dot" aria-hidden="true" />}
+              {tab === "english" ? <FileSpreadsheet size={18} /> : <Bot size={18} />}
             </button>
           </div>
         </header>
 
-        <main className="main-content">
-          {/* 拍题搜题页采用隐藏保活，切去错题本或问答页再切回来时不会丢失当前照片与解析 */}
-          <div style={{ display: tab === "scan" ? "block" : "none" }}>
-            <ScanWorkspace
+        <main className="main-content gpt-main-content">
+          {/* 家长暖心鼓励轻浮条（仅当有未读鼓励时克制展示） */}
+          {tab === "english" && todayQueue.unreadParentMessages.length > 0 && (
+            <div className="parent-encourage-pill gpt-encourage-float">
+              <div className="parent-encourage-main">
+                <Heart size={15} />
+                <span>
+                  <strong>
+                    {todayQueue.unreadParentMessages[0].authorLabel}
+                    {todayQueue.unreadParentMessages[0].badge
+                      ? ` · ${todayQueue.unreadParentMessages[0].badge}`
+                      : ""}
+                    ：
+                  </strong>
+                  {todayQueue.unreadParentMessages[0].content}
+                </span>
+              </div>
+              <button
+                type="button"
+                className="btn-ghost sm"
+                onClick={() =>
+                  handleMarkParentMessageRead(todayQueue.unreadParentMessages[0].id)
+                }
+              >
+                收到
+              </button>
+            </div>
+          )}
+
+          {tab === "english" && (
+            <EnglishAgentWorkspace
               settings={data.settings}
               hasServerKey={hasServerKey}
-              scanHistory={data.scanHistory || []}
-              onRecordScanHistory={(entries: ScanHistoryItem[]) => {
-                if (entries.length === 0) return;
+              gradeTrack={data.englishGradeTrack || "high_school"}
+              errorMemory={data.englishErrorMemory || []}
+              essayReviews={data.essayReviews || []}
+              agentMessages={data.englishAgentMessages || []}
+              studentProfile={data.studentProfile}
+              onChangeGradeTrack={(track: EnglishGradeTrack) => {
                 updateData((prev) => {
-                  const existing = prev.scanHistory || [];
-                  const incomingStems = new Set(entries.map((e) => e.stem.trim()));
-                  const dedupedOld = existing.filter((e) => !incomingStems.has(e.stem.trim()));
-                  return {
+                  const next = { ...prev, englishGradeTrack: track };
+                  return { ...next, studentProfile: buildLocalStudentProfile(next) };
+                });
+              }}
+              onUpdateErrorMemory={(nextMemory: EnglishErrorMemoryItem[]) => {
+                updateData((prev) => {
+                  const next = {
                     ...prev,
-                    scanHistory: [...entries, ...dedupedOld].slice(0, 60),
+                    englishErrorMemory: nextMemory,
+                    studyActivityDates: recordStudyActivityDate(prev.studyActivityDates),
                   };
+                  return { ...next, studentProfile: buildLocalStudentProfile(next) };
                 });
               }}
-              onDeleteScanHistory={(id: string) => {
-                updateData((prev) => ({
-                  ...prev,
-                  scanHistory: (prev.scanHistory || []).filter((h) => h.id !== id),
-                }));
-              }}
-              onMarkScanHistorySaved={(id: string) => {
-                updateData((prev) => ({
-                  ...prev,
-                  scanHistory: (prev.scanHistory || []).map((h) =>
-                    h.id === id ? { ...h, savedToMistake: true } : h
-                  ),
-                }));
-              }}
-              onSaveMistakes={(items) => {
-                updateData((prev) => ({
-                  ...prev,
-                  mistakes: [...items, ...prev.mistakes],
-                }));
-                setToast(
-                  `已将 ${items.length} 道错题收录进错题本${
-                    authUser ? "并实时同步给绑定老师" : ""
-                  }！`
-                );
-              }}
-              onAskCandidate={(candidate: ScannedCandidate, mode: TutorMode, img?: string) => {
-                openTutorWithContext({
-                  title: `${candidate.subject} · ${candidate.topic}`,
-                  mode,
-                  openingUserContent: `题目：${candidate.stem}\n我的原答：${candidate.studentAnswer}`,
-                  openingImage: img,
-                  introText:
-                    mode === "step_by_step"
-                      ? `已载入这道「${candidate.subject} · ${candidate.topic}」题目，现在处于 **一步一步教** 模式。\n\n先说说看，你当时写「${candidate.studentAnswer}」是怎么想的？或者直接点下方「给个起点提示」。`
-                      : `已载入这道「${candidate.subject} · ${candidate.topic}」题目，当前处于 **一键解答** 模式。\n\n**参考答案**：${candidate.correctAnswer}\n\n**规范解析**：${candidate.analysis}\n\n如果某一步还不明白，直接继续追问我！`,
+              onSaveEssayReview={(review: EssayReviewRecord, updatedMemory: EnglishErrorMemoryItem[]) => {
+                updateData((prev) => {
+                  const next = {
+                    ...prev,
+                    englishErrorMemory: updatedMemory,
+                    essayReviews: [review, ...(prev.essayReviews || [])].slice(0, 40),
+                    studyActivityDates: recordStudyActivityDate(prev.studyActivityDates),
+                  };
+                  return { ...next, studentProfile: buildLocalStudentProfile(next) };
                 });
+              }}
+              onUpdateEssayReview={(id: string, patch: Partial<EssayReviewRecord>) => {
+                updateData((prev) => {
+                  const next = {
+                    ...prev,
+                    essayReviews: (prev.essayReviews || []).map((r) =>
+                      r.id === id ? { ...r, ...patch } : r
+                    ),
+                    studyActivityDates: recordStudyActivityDate(prev.studyActivityDates),
+                  };
+                  return { ...next, studentProfile: buildLocalStudentProfile(next) };
+                });
+              }}
+              onUpdateAgentMessages={(messages: EnglishAgentMessage[]) => {
+                updateData((prev) => ({
+                  ...prev,
+                  englishAgentMessages: messages.slice(-40),
+                }));
+              }}
+              onJumpToProfile={() => setTab("profile")}
+              onNotify={setToast}
+            />
+          )}
+
+          {tab === "paper" && (
+            <PaperAnalyzer
+              settings={data.settings}
+              gradeTrack={data.englishGradeTrack || "high_school"}
+              records={data.paperAnalyses || []}
+              onAddRecord={(record: PaperAnalysisRecord) => {
+                updateData((prev) => {
+                  const next = {
+                    ...prev,
+                    paperAnalyses: [record, ...(prev.paperAnalyses || [])].slice(0, 40),
+                    studyActivityDates: recordStudyActivityDate(prev.studyActivityDates),
+                  };
+                  return { ...next, studentProfile: buildLocalStudentProfile(next) };
+                });
+              }}
+              onDeleteRecord={(id: string) => {
+                updateData((prev) => {
+                  const next = {
+                    ...prev,
+                    paperAnalyses: (prev.paperAnalyses || []).filter((r) => r.id !== id),
+                  };
+                  return { ...next, studentProfile: buildLocalStudentProfile(next) };
+                });
+                setToast("已删除该试卷分析记录。");
+              }}
+              onJumpToProfile={() => setTab("profile")}
+              onNotify={setToast}
+            />
+          )}
+
+          {tab === "profile" && (
+            <StudentProfileHub
+              workspace={data}
+              settings={data.settings}
+              onUpdateProfile={(profile: StudentProfile) => {
+                updateData((prev) => ({
+                  ...prev,
+                  studentProfile: profile,
+                }));
+              }}
+              onSaveAssembledPaper={(paper: AssembledPaper) => {
+                updateData((prev) => ({
+                  ...prev,
+                  assembledPapers: [paper, ...(prev.assembledPapers || [])].slice(0, 20),
+                }));
               }}
               onNotify={setToast}
             />
-          </div>
+          )}
 
           {tab === "mistakes" && (
             <MistakeBook
               mistakes={data.mistakes}
+              studentName={authUser?.displayName}
+              initialSelectedId={selectedMistakeIdFromDrawer}
+              onClearInitialSelected={() => setSelectedMistakeIdFromDrawer(undefined)}
+              onRateMistake={handleRateMistake}
+              onOpenScan={() => setTab("paper")}
               onAddManual={(item: MistakeItem) => {
-                updateData((prev) => ({ ...prev, mistakes: [item, ...prev.mistakes] }));
-                setToast("错题已保存到错题本。");
+                updateData((prev) => ({
+                  ...prev,
+                  mistakes: [withInitialReviewSchedule(item), ...prev.mistakes],
+                  studyActivityDates: recordStudyActivityDate(prev.studyActivityDates),
+                }));
+                setToast("错题已保存，明天将提醒首次复盘。");
+              }}
+              onUpdateMistake={(id: string, patch: Partial<MistakeItem>) => {
+                updateData((prev) => ({
+                  ...prev,
+                  mistakes: prev.mistakes.map((m) => (m.id === id ? { ...m, ...patch } : m)),
+                }));
+                setToast("已保存原答、订正痕迹与错因修改。");
               }}
               onUpdateStatus={(id: string, status: MistakeStatus) => {
+                const now = new Date();
                 updateData((prev) => ({
                   ...prev,
                   mistakes: prev.mistakes.map((m) =>
-                    m.id === id ? { ...m, status, lastReviewedAt: new Date().toISOString() } : m
+                    m.id === id
+                      ? {
+                          ...m,
+                          status,
+                          nextReviewAt:
+                            status === "mastered"
+                              ? undefined
+                              : m.nextReviewAt || withInitialReviewSchedule(m, now).nextReviewAt,
+                          lastReviewedAt: now.toISOString(),
+                        }
+                      : m
                   ),
+                  studyActivityDates: recordStudyActivityDate(prev.studyActivityDates, now),
                 }));
               }}
+              onMarkTeacherNoteRead={handleMarkTeacherNoteRead}
+              onOpenTodayReview={() => setShowTodayFlow(true)}
               onDelete={(id: string) => {
                 updateData((prev) => ({
                   ...prev,
@@ -502,7 +1126,17 @@ export function StudyApp() {
                 updateData((prev) => ({
                   ...prev,
                   practices: prev.practices.map((p) => (p.id === id ? { ...p, ...patch } : p)),
+                  studyActivityDates: patch.gradedAt
+                    ? recordStudyActivityDate(prev.studyActivityDates)
+                    : prev.studyActivityDates,
                 }));
+              }}
+              onDeletePractice={(id) => {
+                updateData((prev) => ({
+                  ...prev,
+                  practices: prev.practices.filter((p) => p.id !== id),
+                }));
+                setToast("已清理该练习题。");
               }}
               onRecordMistakePractice={(mistakeId, isCorrect) => {
                 updateData((prev) => ({
@@ -528,7 +1162,7 @@ export function StudyApp() {
                 }));
               }}
               onSaveAsMistake={(q: GeneratedQuestion) => {
-                const newMistake: MistakeItem = {
+                const newMistake: MistakeItem = withInitialReviewSchedule({
                   id: `m-from-p-${Date.now()}`,
                   subject: q.subject,
                   topic: q.topic,
@@ -543,7 +1177,7 @@ export function StudyApp() {
                   practiceCount: 1,
                   correctCount: 0,
                   createdAt: new Date().toISOString(),
-                };
+                });
                 updateData((prev) => ({
                   ...prev,
                   mistakes: [newMistake, ...prev.mistakes],
@@ -573,6 +1207,8 @@ export function StudyApp() {
               mistakes={data.mistakes}
               settings={data.settings}
               hasServerKey={hasServerKey}
+              pendingAutoPrompt={pendingAutoPrompt}
+              onAutoPromptConsumed={() => setPendingAutoPrompt(null)}
               onSelectThread={setActiveThreadId}
               onCreateThread={(mode) => {
                 const id = `thread-${Date.now()}`;
@@ -611,42 +1247,58 @@ export function StudyApp() {
                 }));
               }}
               onSaveMsgToMistake={(questionText, answerText, img) => {
-                const item: MistakeItem = {
+                const currentThread = data.threads.find((t) => t.id === activeThreadId);
+                const linkedMistake = currentThread?.linkedMistakeId
+                  ? data.mistakes.find((m) => m.id === currentThread.linkedMistakeId)
+                  : undefined;
+                const inferredSubject: Subject =
+                  linkedMistake?.subject || currentThread?.subject || "英语";
+                const item: MistakeItem = withInitialReviewSchedule({
                   id: `m-chat-${Date.now()}`,
-                  subject: "物理",
-                  topic: "问答收录错题",
+                  subject: inferredSubject,
+                  topic: linkedMistake?.topic || "问答收录错题",
                   stem: questionText,
-                  studentAnswer: "来自 DeepSeek 问答讨论",
+                  studentAnswer: "来自 AI 导师问答讨论",
                   correctAnswer: "见下方解析摘要",
                   analysis: answerText,
-                  errorType: "思路方法缺失",
+                  errorType: inferredSubject === "英语" ? "语法/固定搭配失误" : "思路方法缺失",
                   errorReason: "问答中主动收藏待巩固",
-                  sourceLabel: "DeepSeek 问答收录",
+                  sourceLabel: "AI 导师问答收录",
                   sourceImageDataUrl: img,
                   status: "unreviewed",
                   practiceCount: 0,
                   correctCount: 0,
                   createdAt: new Date().toISOString(),
-                };
-                updateData((prev) => ({ ...prev, mistakes: [item, ...prev.mistakes] }));
+                });
+                updateData((prev) => ({
+                  ...prev,
+                  mistakes: [item, ...prev.mistakes],
+                  studyActivityDates: recordStudyActivityDate(prev.studyActivityDates),
+                }));
               }}
               onGenerateFromChat={(topicHint, stemText) => {
-                const tempItem: MistakeItem = {
+                const currentThread = data.threads.find((t) => t.id === activeThreadId);
+                const linkedMistake = currentThread?.linkedMistakeId
+                  ? data.mistakes.find((m) => m.id === currentThread.linkedMistakeId)
+                  : undefined;
+                const inferredSubject: Subject =
+                  linkedMistake?.subject || currentThread?.subject || "英语";
+                const tempItem: MistakeItem = withInitialReviewSchedule({
                   id: `m-tmp-${Date.now()}`,
-                  subject: "物理",
+                  subject: inferredSubject,
                   topic: topicHint,
                   stem: stemText,
                   studentAnswer: "问答关联题目",
                   correctAnswer: "待核对",
                   analysis: "",
-                  errorType: "思路方法缺失",
+                  errorType: inferredSubject === "英语" ? "语法/固定搭配失误" : "思路方法缺失",
                   errorReason: "问答巩固练习",
-                  sourceLabel: "DeepSeek 问答",
+                  sourceLabel: "AI 导师问答",
                   status: "practicing",
                   practiceCount: 0,
                   correctCount: 0,
                   createdAt: new Date().toISOString(),
-                };
+                });
                 updateData((prev) => ({ ...prev, mistakes: [tempItem, ...prev.mistakes] }));
                 setPreselectMistakeId(tempItem.id);
                 setTab("practice");
@@ -656,21 +1308,34 @@ export function StudyApp() {
             />
           )}
         </main>
-
-        <nav className="mobile-tabbar" aria-label="移动底部导航">
-          {ALL_NAV_ITEMS.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              className={tab === item.id ? "active" : ""}
-              onClick={() => setTab(item.id)}
-            >
-              <item.icon size={20} />
-              <span>{item.shortLabel}</span>
-            </button>
-          ))}
-        </nav>
       </div>
+
+      {showTodayFlow && (
+        <TodayReviewFlow
+          queue={todayQueue}
+          onMarkNoteRead={handleMarkTeacherNoteRead}
+          onRateMistake={handleRateMistake}
+          onSelfCheckPractice={handleSelfCheckPractice}
+          onJumpToPractice={() => setTab("practice")}
+          onAskMistake={(m, mode) => {
+            openTutorWithContext({
+              title: `${m.subject} · ${m.topic}`,
+              mode,
+              linkedMistakeId: m.id,
+              introText:
+                mode === "step_by_step"
+                  ? `已关联错题 **「${m.subject} · ${m.topic}」**（一步一步教模式）。\n\n你上次在这道题上的卡点是：${m.errorReason}\n\n现在我们重新来一遍：你觉得解这道题的第一步应该先抓哪个关键条件？`
+                  : `已关联错题 **「${m.subject} · ${m.topic}」**（一键解答模式）。\n\n**参考答案**：${m.correctAnswer}\n\n**完整解析**：${m.analysis}`,
+            });
+          }}
+          onGenerateFromMistake={(m) => {
+            setPreselectMistakeId(m.id);
+            setTab("practice");
+            setToast(`已选中「${m.topic}」，可直接点「立即 AI 出题」。`);
+          }}
+          onClose={() => setShowTodayFlow(false)}
+        />
+      )}
 
       {showSystemMenu && (
         <SystemMenuSheet
@@ -679,6 +1344,7 @@ export function StudyApp() {
           peers={peers}
           storageDriver={storageDriver}
           isLiveAi={isLiveAi}
+          hasServerKey={hasServerKey}
           modelName={data.settings.chatModel}
           syncState={syncState}
           onOpenAuth={() => setShowAuthModal(true)}
@@ -694,7 +1360,7 @@ export function StudyApp() {
           user={authUser}
           peers={peers}
           storageDriver={storageDriver}
-          allowGuestMode
+          allowGuestMode={false}
           onAuthSuccess={(u, p) => void handleStudentAuthSuccess(u, p)}
           onPeersUpdated={setPeers}
           onInviteCodeRefreshed={(code) =>
@@ -705,7 +1371,7 @@ export function StudyApp() {
             setPeers([]);
             setSyncState("local");
             setShowAuthModal(false);
-            setToast("已退出账号，切换回本地体验模式。");
+            router.replace("/?client=student");
           }}
           onClose={() => setShowAuthModal(false)}
           onNotify={setToast}
@@ -718,7 +1384,7 @@ export function StudyApp() {
           hasServerKey={hasServerKey}
           onSave={(nextSettings) => {
             updateData((prev) => ({ ...prev, settings: nextSettings }));
-            setToast("DeepSeek 配置已保存。");
+            setToast("设置已保存。");
           }}
           onExport={() => {
             const json = exportWorkspaceJson(data);

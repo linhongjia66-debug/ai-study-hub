@@ -172,6 +172,12 @@ export function createInitialWorkspace(): StudyWorkspaceData {
     practices: SEED_PRACTICES,
     threads: SEED_THREADS,
     scanHistory: [],
+    englishGradeTrack: "high_school",
+    englishErrorMemory: [],
+    essayReviews: [],
+    englishAgentMessages: [],
+    paperAnalyses: [],
+    assembledPapers: [],
     settings: { ...DEFAULT_SETTINGS },
   };
 }

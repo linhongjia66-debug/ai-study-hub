@@ -40,10 +40,12 @@ export function ImageCropper({
   solvingId,
   solvedIds,
   savedIds,
+  rotationDeg = 0,
   onModeChange,
   onSelectRegion,
   onAddManualRegion,
   onUpdateRegionBox,
+  onFinishEditRegion,
   onDeleteRegion,
   onRotate,
   onBack,
@@ -57,10 +59,12 @@ export function ImageCropper({
   solvingId: string;
   solvedIds: Record<string, boolean>;
   savedIds: Record<string, boolean>;
+  rotationDeg?: number;
   onModeChange: (mode: "pick" | "draw") => void;
   onSelectRegion: (region: DetectedQuestionRegion) => void;
   onAddManualRegion: (bbox: NormalizedBox) => void;
   onUpdateRegionBox: (id: string, bbox: NormalizedBox) => void;
+  onFinishEditRegion?: (id: string, bbox: NormalizedBox) => void;
   onDeleteRegion: (id: string) => void;
   onRotate: () => void;
   onBack: () => void;
@@ -128,6 +132,25 @@ export function ImageCropper({
       if (width >= 0.05 && height >= 0.04) {
         onAddManualRegion({ x, y, width, height });
       }
+    } else if (drag.kind === "move" || drag.kind === "resize") {
+      const pt = toNormalizedPoint(e.clientX, e.clientY);
+      const dx = pt.x - drag.startX;
+      const dy = pt.y - drag.startY;
+      if (Math.abs(dx) > 0.004 || Math.abs(dy) > 0.004) {
+        const finalBox: NormalizedBox =
+          drag.kind === "move"
+            ? {
+                ...drag.orig,
+                x: clamp(drag.orig.x + dx, 0, 1 - drag.orig.width),
+                y: clamp(drag.orig.y + dy, 0, 1 - drag.orig.height),
+              }
+            : {
+                ...drag.orig,
+                width: clamp(drag.orig.width + dx, 0.06, 1 - drag.orig.x),
+                height: clamp(drag.orig.height + dy, 0.05, 1 - drag.orig.y),
+              };
+        onFinishEditRegion?.(drag.id, finalBox);
+      }
     }
     setDrag(null);
   }
@@ -165,9 +188,9 @@ export function ImageCropper({
             <span>{interactionMode === "draw" ? "完成框题" : "手动框题"}</span>
           </button>
 
-          <button type="button" className="zyb-float-pill" onClick={onRotate} title="旋转 90°">
+          <button type="button" className="zyb-float-pill" onClick={onRotate} title="顺时针旋转 90°">
             <RotateCw size={13} />
-            <span>旋转</span>
+            <span>{rotationDeg ? `旋转 ${rotationDeg}°` : "旋转"}</span>
           </button>
 
           <button type="button" className="zyb-float-pill" onClick={onUseOriginal}>
@@ -205,7 +228,7 @@ export function ImageCropper({
           if (isSolving) {
             pillText = "讲解中";
             pillTone = "coral";
-          } else if (isActive && isSaved) {
+          } else if (isSaved) {
             pillText = "已收录";
             pillTone = "ok";
           }
@@ -224,6 +247,7 @@ export function ImageCropper({
               }}
               onClick={(e) => {
                 e.stopPropagation();
+                if (interactionMode === "draw") return;
                 onSelectRegion(r);
               }}
               onPointerDown={(e) => {
@@ -306,7 +330,7 @@ export function ImageCropper({
 
       {interactionMode === "draw" && (
         <div className="zyb-draw-hint">
-          拖动画面画新框，或拖动框右下角圆点微调，画完自动切回点查模式
+          拖动画面画新框，或拖动框移动 / 拉右下角微调，松手即自动按新框刷新解析
         </div>
       )}
     </div>

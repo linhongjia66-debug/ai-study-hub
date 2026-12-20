@@ -2,16 +2,27 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   buildDetectRegionsSystemPrompt,
+  buildGenerateSystemPrompt,
   buildScanSystemPrompt,
+  buildTutorSystemPrompt,
+  enforceBlankAnswerErrorType,
   extractJsonPayload,
+  isBlankStudentAnswer,
   normalizeErrorType,
+  normalizeSubject,
   repairJsonString,
+  shouldShowTutorBubbleActions,
 } from "../src/lib/ai-prompts.ts";
+import { normalizeUpstreamPayload } from "../src/lib/deepseek-client.ts";
 import {
   consolidateDetectedRegions,
   expandRegionBoxesSafely,
 } from "../src/lib/region-utils.ts";
-import { getOrderedErrorTypes } from "../src/types/study.ts";
+import {
+  getOrderedErrorTypes,
+  getQuickSymbolsForSubject,
+  insertTextAtCursor,
+} from "../src/types/study.ts";
 
 test("extractJsonPayload repairs unescaped LaTeX backslashes without losing \\t/\\f/\\r commands", () => {
   // 模拟真实 DeepSeek 返回的单反斜杠 LaTeX JSON（正是在原生 JSON.parse 下报 Bad escaped character 的典型场景）
@@ -199,9 +210,145 @@ test("consolidateDetectedRegions never snowball-merges compact numbered physics/
   );
 });
 
+test("enforceBlankAnswerErrorType locks blank exam answers to 待确认 while preserving answered mistakes", () => {
+  assert.equal(isBlankStudentAnswer(""), true);
+  assert.equal(isBlankStudentAnswer("未作答"), true);
+  assert.equal(isBlankStudentAnswer("未作答 / 未识别到手写"), true);
+  assert.equal(isBlankStudentAnswer("C"), false);
+
+  assert.equal(
+    enforceBlankAnswerErrorType("未作答", "知识/词汇记忆模糊", ""),
+    "待确认"
+  );
+  // 若存在红笔订正痕迹或实质作答，则保留精细错因
+  assert.equal(
+    enforceBlankAnswerErrorType("未作答", "知识/词汇记忆模糊", "红笔订正：选 B"),
+    "知识/词汇记忆模糊"
+  );
+  assert.equal(
+    enforceBlankAnswerErrorType("选 A", "概念原理误解", ""),
+    "概念原理误解"
+  );
+});
+
+test("generate & tutor prompts guard against hint spoiler, draft hesitation, and guessed plot annotations", () => {
+  const genPrompt = buildGenerateSystemPrompt(2, "同类变式");
+  assert.match(genPrompt, /严禁直接写出最终数值或最终表达式答案/);
+  assert.match(genPrompt, /展开回代检验/);
+
+  const tutorPrompt = buildTutorSystemPrompt("direct_answer");
+  assert.match(tutorPrompt, /严禁在标注文字中使用问号/);
+  assert.match(tutorPrompt, /严禁夹杂“此处笔误”/);
+});
+
+test("getQuickSymbolsForSubject switches by subject and insertTextAtCursor inserts at caret position", () => {
+  const mathSyms = getQuickSymbolsForSubject("数学").map((s) => s.label);
+  assert.ok(mathSyms.includes("∞"));
+  assert.ok(mathSyms.includes("∪"));
+  assert.ok(mathSyms.includes("∅"));
+  assert.ok(!mathSyms.includes("v₀"));
+
+  const physSyms = getQuickSymbolsForSubject("物理").map((s) => s.label);
+  assert.ok(physSyms.includes("v₀"));
+  assert.ok(physSyms.includes("Δt"));
+
+  const chemSyms = getQuickSymbolsForSubject("化学").map((s) => s.label);
+  assert.ok(chemSyms.includes("⇌"));
+
+  assert.equal(getQuickSymbolsForSubject("英语").length, 0);
+
+  // 光标在中间插入，不拼接到末尾
+  const res1 = insertTextAtCursor("x ∈ (-, +∞)", "∞", 6, 6);
+  assert.equal(res1.nextValue, "x ∈ (-∞, +∞)");
+  assert.equal(res1.nextCaret, 7);
+
+  // 替换选中文本
+  const res2 = insertTextAtCursor("a <= b", "≤", 2, 4);
+  assert.equal(res2.nextValue, "a ≤ b");
+  assert.equal(res2.nextCaret, 3);
+});
+
 test("extractJsonPayload salvages truncated multi-item JSON responses cleanly", () => {
   const truncated = `{"items":[{"subject":"物理","topic":"力的合成","stem":"2-1 求合力","analysis":"分步计算","correctAnswer":"5.00 kN","isWrong":true},{"subject":"物理","topic":"平衡","stem":"2-2 还没说完就被截断`;
   const parsed = extractJsonPayload(truncated);
   assert.equal(parsed.items.length, 1);
   assert.equal(parsed.items[0].correctAnswer, "5.00 kN");
+});
+
+test("shouldShowTutorBubbleActions hides actions on welcome and small-talk replies, shows on real study Q&A", () => {
+  // 系统欢迎语（无前置用户提问）不显示
+  assert.equal(
+    shouldShowTutorBubbleActions({
+      assistantContent: "已进入一步一步教模式，我们一步步来把这道题彻底理顺。",
+      streaming: false,
+      hasLinkedMistake: false,
+    }),
+    false
+  );
+  // 纯身份询问/闲聊不显示
+  assert.equal(
+    shouldShowTutorBubbleActions({
+      assistantContent: "我是你的高中 AI 一对一辅导老师，专注于理科学习和题目讲解。",
+      streaming: false,
+      hasLinkedMistake: false,
+      prevUserContent: "你是什么模型",
+    }),
+    false
+  );
+  // 含题目/公式的正常问答显示
+  assert.equal(
+    shouldShowTutorBubbleActions({
+      assistantContent: "第一步：对 $f(x)=x^2-2ax+3$ 求导得 $f'(x)=2x-2a$。",
+      streaming: false,
+      hasLinkedMistake: false,
+      prevUserContent: "已知函数 f(x)=x^2-2ax+3 求单调区间",
+    }),
+    true
+  );
+  // 关联错题或附图提问显示
+  assert.equal(
+    shouldShowTutorBubbleActions({
+      assistantContent: "我们先看题目给出的已知条件。",
+      streaming: false,
+      hasLinkedMistake: true,
+      prevUserContent: "看不懂",
+    }),
+    true
+  );
+});
+
+test("normalizeSubject supports all 9 high-school subjects including 政治 and never defaults unknown to 物理", () => {
+  assert.equal(normalizeSubject("政治"), "政治");
+  assert.equal(normalizeSubject("思想政治"), "政治");
+  assert.equal(normalizeSubject("道德与法治"), "政治");
+  assert.equal(normalizeSubject("历史"), "历史");
+  assert.equal(normalizeSubject("地理"), "地理");
+  assert.equal(normalizeSubject("语文"), "语文");
+  assert.equal(normalizeSubject("自动识别"), "其他");
+  assert.equal(normalizeSubject("未知学科"), "其他");
+});
+
+test("normalizeUpstreamPayload maps thinking.budget_tokens to DashScope thinking_budget and keeps seed", () => {
+  const normalized = normalizeUpstreamPayload(
+    {
+      apiKey: "test-key",
+      baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      visionModel: "qwen3-vl-plus",
+      chatModel: "qwen-plus",
+      source: "env",
+    },
+    {
+      model: "qwen3-vl-plus",
+      temperature: 0,
+      top_p: 0.01,
+      seed: 42,
+      response_format: { type: "json_object" },
+      thinking: { type: "enabled", budget_tokens: 640 },
+    }
+  );
+  assert.equal(normalized.enable_thinking, true);
+  assert.equal(normalized.thinking_budget, 640);
+  assert.equal(normalized.seed, 42);
+  assert.equal("response_format" in normalized, false);
+  assert.equal("thinking" in normalized, false);
 });

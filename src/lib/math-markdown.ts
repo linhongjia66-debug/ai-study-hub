@@ -374,9 +374,59 @@ function splitTableRow(line: string): string[] {
   return trimmed.split("|").map((c) => c.trim());
 }
 
+/**
+ * 清理模型输出触达长度上限时末尾残留的未闭合 LaTeX 公式碎片，防止裸露半截源码
+ */
+export function sanitizeTruncatedLatex(source: string): string {
+  if (!source) return "";
+  let s = source;
+
+  // 1. 末尾未闭合的块级 \[ ...
+  const openBracketIdx = s.lastIndexOf("\\[");
+  const closeBracketIdx = s.lastIndexOf("\\]");
+  if (openBracketIdx > closeBracketIdx) {
+    s = s.slice(0, openBracketIdx).trimEnd() + "\n\n（推导过长已自动截断，可点击「深度推理重解」获取完整过程）";
+    return s;
+  }
+
+  // 2. 末尾未闭合的块级 $$ ...
+  const doubleDollarMatches = s.match(/\$\$/g);
+  if (doubleDollarMatches && doubleDollarMatches.length % 2 === 1) {
+    const lastDd = s.lastIndexOf("$$");
+    if (lastDd !== -1) {
+      s = s.slice(0, lastDd).trimEnd() + "\n\n（推导过长已自动截断，可点击「深度推理重解」获取完整过程）";
+      return s;
+    }
+  }
+
+  // 3. 末尾未闭合的行内 \( ...
+  const openParenIdx = s.lastIndexOf("\\(");
+  const closeParenIdx = s.lastIndexOf("\\)");
+  if (openParenIdx > closeParenIdx) {
+    s = s.slice(0, openParenIdx).trimEnd() + "…";
+  }
+
+  // 4. 逐行检查最后一行是否存在奇数个未转义单 $（仅截断最后一行残缺尾部）
+  const lines = s.split("\n");
+  const lastIdx = lines.length - 1;
+  const lastLine = lines[lastIdx] || "";
+  const strippedBlock = lastLine.replace(/\$\$/g, "").replace(/\\\$/g, "");
+  const singleDollars = strippedBlock.match(/\$/g);
+  if (singleDollars && singleDollars.length % 2 === 1) {
+    const cutAt = lastLine.lastIndexOf("$");
+    if (cutAt !== -1) {
+      lines[lastIdx] = lastLine.slice(0, cutAt).trimEnd() + "…";
+      s = lines.join("\n");
+    }
+  }
+
+  return s;
+}
+
 export function renderMathMarkdown(source: string): string {
   if (!source) return "";
 
+  const safeSource = sanitizeTruncatedLatex(source);
   const blockTokens: string[] = [];
   const pushBlock = (html: string) => {
     const idx = blockTokens.length;
@@ -385,7 +435,7 @@ export function renderMathMarkdown(source: string): string {
   };
 
   // 1. 先保护普通代码块 ```...```
-  let work = source.replace(/```([a-zA-Z0-9_-]*)\r?\n([\s\S]*?)```/g, (_, lang: string, code: string) => {
+  let work = safeSource.replace(/```([a-zA-Z0-9_-]*)\r?\n([\s\S]*?)```/g, (_, lang: string, code: string) => {
     const safeLang = lang ? ` data-lang="${escapeHtml(lang)}"` : "";
     return pushBlock(`<pre class="md-pre"${safeLang}><code>${escapeHtml(code.trimEnd())}</code></pre>`);
   });
@@ -482,14 +532,17 @@ export function renderMathMarkdown(source: string): string {
       continue;
     }
 
-    const orderedMatch = line.match(/^\d+\.\s+(.+)$/);
+    const orderedMatch = line.match(/^(\d+)\.\s+(.+)$/);
     if (orderedMatch) {
+      const itemNum = Number(orderedMatch[1]);
       if (listType !== "ol") {
         closeList();
-        out.push('<ol class="md-list ordered">');
+        const startAttr = Number.isFinite(itemNum) && itemNum !== 1 ? ` start="${itemNum}"` : "";
+        out.push(`<ol class="md-list ordered"${startAttr}>`);
         listType = "ol";
       }
-      out.push(`<li>${renderInline(orderedMatch[1])}</li>`);
+      const valueAttr = Number.isFinite(itemNum) ? ` value="${itemNum}"` : "";
+      out.push(`<li${valueAttr}>${renderInline(orderedMatch[2])}</li>`);
       continue;
     }
 
@@ -499,4 +552,95 @@ export function renderMathMarkdown(source: string): string {
   closeList();
 
   return out.join("");
+}
+
+/**
+ * 将含 LaTeX / Markdown 标记的短文本转为干净可读的单行预览（用于会话标题、搜题历史副标题等无法内嵌复杂 KaTeX 的单行场景）
+ */
+export function latexToReadablePreview(raw: string): string {
+  if (!raw) return "";
+  let s = raw
+    .replace(/\r?\n+/g, " ")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/`([^`]+)`/g, "$1");
+
+  // 去掉公式定界符（保留内部数学内容以便后续美化）
+  s = s
+    .replace(/\$\$([\s\S]*?)\$\$/g, "$1")
+    .replace(/\\\[([\s\S]*?)\\\]/g, "$1")
+    .replace(/\\\(([\s\S]*?)\\\)/g, "$1")
+    .replace(/(?<!\\)\$([^$]+?)(?<!\\)\$/g, "$1")
+    .replace(/\\\$/g, "$");
+
+  // 常见结构转换：\frac{a}{b} -> (a)/(b)，\sqrt{x} -> √(x)，\text{...}/\mathrm{...} -> ...
+  for (let i = 0; i < 3; i++) {
+    s = s.replace(/\\(?:text|mathrm|mathbf|mathit|operatorname)\{([^{}]*)\}/g, "$1");
+    s = s.replace(/\\d?frac\{([^{}]+)\}\{([^{}]+)\}/g, (_, num: string, den: string) => {
+      const n = num.trim();
+      const d = den.trim();
+      const left = n.length <= 2 || /^[a-zA-Z0-9]+$/.test(n) ? n : `(${n})`;
+      const right = d.length <= 2 || /^[a-zA-Z0-9]+$/.test(d) ? d : `(${d})`;
+      return `${left}/${right}`;
+    });
+    s = s.replace(/\\sqrt\{([^{}]+)\}/g, (_, inner: string) => {
+      const t = inner.trim();
+      return t.length <= 2 ? `√${t}` : `√(${t})`;
+    });
+  }
+
+  // 常见函数与数学符号替换
+  const symbolMap: [RegExp, string][] = [
+    [/\\(ln|log|sin|cos|tan|cot|sec|csc|lim|max|min|exp)\b/g, "$1"],
+    [/\\times\b/g, "×"],
+    [/\\cdot\b/g, "·"],
+    [/\\div\b/g, "÷"],
+    [/\\pm\b/g, "±"],
+    [/\\mp\b/g, "∓"],
+    [/\\leq?\b/g, "≤"],
+    [/\\geq?\b/g, "≥"],
+    [/\\neq?\b/g, "≠"],
+    [/\\approx\b/g, "≈"],
+    [/\\infty\b/g, "∞"],
+    [/\\to\b|\\rightarrow\b/g, "→"],
+    [/\\Rightarrow\b/g, "⇒"],
+    [/\\in\b/g, "∈"],
+    [/\\notin\b/g, "∉"],
+    [/\\cup\b/g, "∪"],
+    [/\\cap\b/g, "∩"],
+    [/\\emptyset\b|\\varnothing\b/g, "∅"],
+    [/\\alpha\b/g, "α"],
+    [/\\beta\b/g, "β"],
+    [/\\gamma\b/g, "γ"],
+    [/\\theta\b/g, "θ"],
+    [/\\lambda\b/g, "λ"],
+    [/\\mu\b/g, "μ"],
+    [/\\pi\b/g, "π"],
+    [/\\omega\b/g, "ω"],
+    [/\\Delta\b/g, "Δ"],
+    [/\\Sigma\b/g, "Σ"],
+    [/\\Omega\b/g, "Ω"],
+    [/\\circ\b/g, "°"],
+    [/\\angle\b/g, "∠"],
+    [/\\triangle\b/g, "△"],
+    [/\\perp\b/g, "⊥"],
+    [/\\parallel\b/g, "∥"],
+    [/\\left|\\right/g, ""],
+    [/\\[,;:! ]/g, " "],
+    [/\\quad|\\qquad/g, " "],
+    [/\^\{2\}/g, "²"],
+    [/\^\{3\}/g, "³"],
+    [/\^2(?![0-9])/g, "²"],
+    [/\^3(?![0-9])/g, "³"],
+    [/\^\{([^{}]+)\}/g, "^$1"],
+    [/_\{([^{}]+)\}/g, "_$1"],
+  ];
+
+  for (const [re, rep] of symbolMap) {
+    s = typeof rep === "string" ? s.replace(re, rep) : s;
+  }
+  // 去掉残留的纯命令反斜杠（如 \ln 等未匹配到的 LaTeX 命令），保留命令名
+  s = s.replace(/\\([a-zA-Z]+)/g, "$1");
+  // 去掉多余花括号与多余空格
+  s = s.replace(/[{}]/g, "").replace(/\s{2,}/g, " ").trim();
+  return s;
 }

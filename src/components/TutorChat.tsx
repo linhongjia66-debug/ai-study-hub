@@ -15,7 +15,9 @@ import {
   Zap,
 } from "lucide-react";
 import { buildAiRequestHeaders } from "@/lib/ai-headers";
+import { shouldShowTutorBubbleActions } from "@/lib/ai-prompts";
 import { compressImageFile } from "@/lib/image-utils";
+import { latexToReadablePreview } from "@/lib/math-markdown";
 import { MathMarkdown } from "./MathMarkdown";
 import type {
   AiSettings,
@@ -31,6 +33,8 @@ export function TutorChat({
   mistakes,
   settings,
   hasServerKey,
+  pendingAutoPrompt,
+  onAutoPromptConsumed,
   onSelectThread,
   onCreateThread,
   onDeleteThread,
@@ -44,6 +48,8 @@ export function TutorChat({
   mistakes: MistakeItem[];
   settings: AiSettings;
   hasServerKey: boolean;
+  pendingAutoPrompt?: { id: number; text: string; mode: TutorMode } | null;
+  onAutoPromptConsumed?: () => void;
   onSelectThread: (id: string) => void;
   onCreateThread: (mode: TutorMode) => void;
   onDeleteThread: (id: string) => void;
@@ -63,10 +69,26 @@ export function TutorChat({
 
   const imgInputRef = useRef<HTMLInputElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
+  const consumedAutoIdRef = useRef<number>(0);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }, [activeThread?.messages.length, streaming]);
+
+  useEffect(() => {
+    if (
+      pendingAutoPrompt &&
+      pendingAutoPrompt.text.trim() &&
+      pendingAutoPrompt.id !== consumedAutoIdRef.current &&
+      activeThread &&
+      !streaming
+    ) {
+      consumedAutoIdRef.current = pendingAutoPrompt.id;
+      onAutoPromptConsumed?.();
+      void sendMessage(pendingAutoPrompt.text, pendingAutoPrompt.mode);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingAutoPrompt, activeThread?.id]);
 
   async function handleAttachImage(file: File) {
     if (!file.type.startsWith("image/")) {
@@ -116,7 +138,7 @@ export function TutorChat({
     const nextMessages = [...activeThread.messages, userMsg];
     const nextTitle =
       activeThread.messages.length <= 1 && activeThread.title.startsWith("新对话")
-        ? (text || "拍照提问").slice(0, 22)
+        ? (latexToReadablePreview(text) || "拍照提问").slice(0, 26)
         : activeThread.title;
 
     onUpdateThread(activeThread.id, (t) => ({
@@ -227,7 +249,7 @@ export function TutorChat({
     return (
       <div className="panel empty-box">
         <MessageSquarePlus size={28} />
-        <h3>开始一次 DeepSeek 辅导对话</h3>
+        <h3>开始一次 AI 导师辅导对话</h3>
         <button
           type="button"
           className="btn-primary"
@@ -254,7 +276,7 @@ export function TutorChat({
                 if (closeOnPick) setShowMobileDrawer(false);
               }}
             >
-              <span className="thread-title">{t.title}</span>
+              <span className="thread-title">{latexToReadablePreview(t.title)}</span>
             </button>
             {threads.length > 1 && (
               <button
@@ -270,6 +292,33 @@ export function TutorChat({
         ))}
       </div>
     );
+  }
+
+  function handleSwitchMode(nextMode: TutorMode) {
+    if (!activeThread || activeThread.mode === nextMode) return;
+    onUpdateThread(activeThread.id, (t) => {
+      // 如果当前会话仍停留在初始欢迎语（尚未开始真正问答），同步更新欢迎语与徽章中的模式描述
+      const hasUserMessage = t.messages.some((m) => m.role === "user");
+      if (!hasUserMessage && t.messages.length === 1 && t.messages[0].role === "assistant") {
+        const first = t.messages[0];
+        const nextWelcomeContent =
+          nextMode === "step_by_step"
+            ? first.content
+                .replace(/当前为\s*\*\*一键解答\*\*\s*模式/g, "当前为 **一步一步教** 模式")
+                .replace(/已进入\s*\*\*一键解答\*\*\s*模式/g, "已进入 **一步一步教** 模式")
+                .replace(/（一键解答模式）/g, "（一步一步教模式）")
+            : first.content
+                .replace(/当前为\s*\*\*一步一步教\*\*\s*模式/g, "当前为 **一键解答** 模式")
+                .replace(/已进入\s*\*\*一步一步教\*\*\s*模式/g, "已进入 **一键解答** 模式")
+                .replace(/（一步一步教模式）/g, "（一键解答模式）");
+        return {
+          ...t,
+          mode: nextMode,
+          messages: [{ ...first, mode: nextMode, content: nextWelcomeContent }],
+        };
+      }
+      return { ...t, mode: nextMode };
+    });
   }
 
   return (
@@ -306,9 +355,7 @@ export function TutorChat({
               role="tab"
               aria-selected={activeThread.mode === "step_by_step"}
               className={activeThread.mode === "step_by_step" ? "active" : ""}
-              onClick={() =>
-                onUpdateThread(activeThread.id, (t) => ({ ...t, mode: "step_by_step" }))
-              }
+              onClick={() => handleSwitchMode("step_by_step")}
             >
               <Compass size={14} />
               一步步教
@@ -318,9 +365,7 @@ export function TutorChat({
               role="tab"
               aria-selected={activeThread.mode === "direct_answer"}
               className={activeThread.mode === "direct_answer" ? "active" : ""}
-              onClick={() =>
-                onUpdateThread(activeThread.id, (t) => ({ ...t, mode: "direct_answer" }))
-              }
+              onClick={() => handleSwitchMode("direct_answer")}
             >
               <Zap size={14} />
               一键解答
@@ -329,8 +374,8 @@ export function TutorChat({
 
           <button
             type="button"
-            className="ios-circle-btn"
-            title={isLiveAi ? `DeepSeek · ${settings.chatModel} · 新建对话` : "新建对话"}
+            className="ios-circle-btn chat-new-thread-btn"
+            title={isLiveAi ? "AI 导师在线 · 新建对话" : "新建对话"}
             aria-label="新建对话"
             onClick={() => onCreateThread(activeThread.mode)}
           >
@@ -370,7 +415,7 @@ export function TutorChat({
                     <div className="bubble-ai-badge">
                       <Sparkles size={12} />
                       <span>
-                        DeepSeek · {m.mode === "direct_answer" ? "一键解答" : "一步一步教"}
+                        AI 导师 · {m.mode === "direct_answer" ? "一键解答" : "一步一步教"}
                       </span>
                     </div>
                     {m.imageDataUrl && (
@@ -382,7 +427,13 @@ export function TutorChat({
                       <span className="typing-dots">正在思考与整理步骤…</span>
                     )}
 
-                    {m.content && !streaming && (
+                    {shouldShowTutorBubbleActions({
+                      assistantContent: m.content,
+                      streaming,
+                      hasLinkedMistake: !!linkedMistake,
+                      prevUserContent: prevUser?.content,
+                      prevUserHasImage: !!prevUser?.imageDataUrl,
+                    }) && (
                       <div className="bubble-actions">
                         <button
                           type="button"

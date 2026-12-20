@@ -2,27 +2,36 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   ArrowLeft,
   BarChart3,
   Check,
   CheckCircle2,
   ClipboardCheck,
+  Database,
+  HeartHandshake,
   Image as ImageIcon,
+  Layers,
   Link2,
   LoaderCircle,
   Plus,
+  Printer,
   RefreshCw,
   Send,
   Settings,
   ShieldCheck,
   Sparkles,
+  Target,
   Upload,
   UserCheck,
+  UserPlus,
   Users,
 } from "lucide-react";
 import { buildAiRequestHeaders } from "@/lib/ai-headers";
 import { normalizeErrorType } from "@/lib/ai-prompts";
+import { buildLocalStudentProfile } from "@/lib/paper-assembler";
+import { hasUnreadTeacherNote } from "@/lib/review-scheduler";
 import {
   exportWorkspaceJson,
   loadWorkspace,
@@ -32,17 +41,22 @@ import {
 } from "@/lib/storage";
 import { AuthGateModal } from "./AuthGateModal";
 import { MathMarkdown } from "./MathMarkdown";
+import { MistakePrintModal } from "./MistakePrintModal";
 import { OverviewReport } from "./OverviewReport";
+import { QuestionBankManager } from "./QuestionBankManager";
 import { SettingsModal } from "./SettingsModal";
 import { SystemMenuSheet } from "./SystemMenuSheet";
+import { TeacherStudentsModal } from "./TeacherStudentsModal";
 import { ThemeToggle } from "./ThemeToggle";
 import { readStoredTheme } from "@/lib/theme";
 import {
   DEFAULT_SETTINGS,
   DIFFICULTIES,
+  ENGLISH_GRADE_TRACK_LABEL,
   getOrderedErrorTypes,
   STATUS_LABEL,
   SUBJECTS,
+  type AssembledPaper,
   type AuthUser,
   type BoundPeer,
   type Difficulty,
@@ -50,6 +64,8 @@ import {
   type GeneratedQuestion,
   type MistakeItem,
   type MistakeStatus,
+  type PendingStudentRequest,
+  type StudentProfile,
   type StudyWorkspaceData,
   type Subject,
   type TeacherTab,
@@ -57,12 +73,14 @@ import {
 
 const TEACHER_NAV: { id: TeacherTab; label: string; shortLabel: string; icon: typeof BarChart3 }[] =
   [
-    { id: "overview", label: "学情总览与简报", shortLabel: "学情", icon: BarChart3 },
+    { id: "overview", label: "学情画像与简报", shortLabel: "画像", icon: BarChart3 },
     { id: "review", label: "错题复核与批注", shortLabel: "复核", icon: ClipboardCheck },
     { id: "assign", label: "靶向派发练习", shortLabel: "派题", icon: Send },
+    { id: "bank", label: "标准题库管理", shortLabel: "题库", icon: Database },
   ];
 
 export function TeacherApp() {
+  const router = useRouter();
   const [data, setData] = useState<StudyWorkspaceData | null>(null);
   const [tab, setTab] = useState<TeacherTab>("overview");
   const [hasServerKey, setHasServerKey] = useState(false);
@@ -73,13 +91,18 @@ export function TeacherApp() {
   const [authChecked, setAuthChecked] = useState(false);
   const [teacherUser, setTeacherUser] = useState<AuthUser | null>(null);
   const [boundStudents, setBoundStudents] = useState<BoundPeer[]>([]);
+  const [pendingStudents, setPendingStudents] = useState<PendingStudentRequest[]>([]);
   const [selectedStudentId, setSelectedStudentId] = useState("");
   const [storageDriver, setStorageDriver] = useState("local-file");
-  const [guestDemoMode, setGuestDemoMode] = useState(false);
   const [showAuthModal, setShowAuthModal] = useState(false);
+  const [showStudentsModal, setShowStudentsModal] = useState(false);
   const [showSystemMenu, setShowSystemMenu] = useState(false);
   const [scrolled, setScrolled] = useState(false);
   const [syncingStudent, setSyncingStudent] = useState(false);
+  const [printItems, setPrintItems] = useState<MistakeItem[] | null>(null);
+  const [copyingParentLink, setCopyingParentLink] = useState(false);
+  const [refreshingProfile, setRefreshingProfile] = useState(false);
+  const [assemblingForStudent, setAssemblingForStudent] = useState(false);
 
   useEffect(() => {
     const onScroll = () => setScrolled(window.scrollY > 36);
@@ -112,6 +135,21 @@ export function TeacherApp() {
   const [mHint2, setMHint2] = useState("");
 
   const studentImportRef = useRef<HTMLInputElement>(null);
+
+  async function fetchTeacherStudentDirectory() {
+    try {
+      const res = await fetch("/api/teacher/students");
+      if (!res.ok) return;
+      const json = (await res.json()) as {
+        peers?: BoundPeer[];
+        pendingRequests?: PendingStudentRequest[];
+      };
+      if (json.peers) setBoundStudents(json.peers);
+      if (json.pendingRequests) setPendingStudents(json.pendingRequests);
+    } catch {
+      // ignore
+    }
+  }
 
   async function fetchBoundStudentWorkspace(studentId: string, currentSettings?: StudyWorkspaceData["settings"]) {
     if (!studentId) return;
@@ -156,6 +194,7 @@ export function TeacherApp() {
           setTeacherUser(meJson.user);
           const students = meJson.peers || [];
           setBoundStudents(students);
+          void fetchTeacherStudentDirectory();
           if (students[0]?.id) {
             setSelectedStudentId(students[0].id);
             await fetchBoundStudentWorkspace(students[0].id, localWs.settings);
@@ -170,9 +209,8 @@ export function TeacherApp() {
       }
 
       if (active) {
-        setData(localWs);
-        setTargetMistakeId(localWs.mistakes[0]?.id || "");
         setAuthChecked(true);
+        router.replace("/?client=teacher");
       }
     }
 
@@ -188,7 +226,7 @@ export function TeacherApp() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [router]);
 
   useEffect(() => {
     if (!toast) return;
@@ -208,6 +246,8 @@ export function TeacherApp() {
             mistakes: next.mistakes,
             practices: next.practices,
             threads: next.threads,
+            studentProfile: next.studentProfile,
+            assembledPapers: next.assembledPapers,
           }),
         });
       } else {
@@ -220,7 +260,6 @@ export function TeacherApp() {
   async function handleTeacherAuthSuccess(user: AuthUser, nextPeers: BoundPeer[]) {
     setTeacherUser(user);
     setBoundStudents(nextPeers);
-    setGuestDemoMode(false);
     setShowAuthModal(false);
     if (nextPeers[0]?.id) {
       setSelectedStudentId(nextPeers[0].id);
@@ -232,16 +271,22 @@ export function TeacherApp() {
 
   async function handleRefreshStudentListAndData() {
     try {
-      const meRes = await fetch("/api/auth/me");
-      const meJson = (await meRes.json()) as { user?: AuthUser | null; peers?: BoundPeer[] };
-      if (meJson.peers) {
-        setBoundStudents(meJson.peers);
+      const res = await fetch("/api/teacher/students");
+      const json = (await res.json()) as {
+        peers?: BoundPeer[];
+        pendingRequests?: PendingStudentRequest[];
+      };
+      if (json.pendingRequests) setPendingStudents(json.pendingRequests);
+      if (json.peers) {
+        setBoundStudents(json.peers);
         const target =
-          meJson.peers.find((p) => p.id === selectedStudentId)?.id || meJson.peers[0]?.id || "";
+          json.peers.find((p) => p.id === selectedStudentId)?.id || json.peers[0]?.id || "";
         if (target) {
           setSelectedStudentId(target);
           await fetchBoundStudentWorkspace(target, data?.settings);
-          setToast("已拉取绑定学生最新错题与练习记录。");
+          setToast("已拉取绑定学生最新错题与审批状态。");
+        } else {
+          setToast("已刷新学生列表与待确认申请。");
         }
       }
     } catch {
@@ -259,32 +304,11 @@ export function TeacherApp() {
     });
   }, [data, reviewFilter, subjectFilter]);
 
-  if (!data || !authChecked) {
+  if (!authChecked || !teacherUser || !data) {
     return (
       <div className="loading-screen">
         <UserCheck size={32} />
-        <p>正在加载教师工作台…</p>
-      </div>
-    );
-  }
-
-  // 教师未登录且未开启演示模式时，显示教师端身份认证门禁
-  if (!teacherUser && !guestDemoMode) {
-    return (
-      <div className="app-shell">
-        <AuthGateModal
-          role="teacher"
-          user={null}
-          peers={[]}
-          storageDriver={storageDriver}
-          allowGuestMode
-          onAuthSuccess={(u, p) => void handleTeacherAuthSuccess(u, p)}
-          onPeersUpdated={setBoundStudents}
-          onInviteCodeRefreshed={() => {}}
-          onLogout={() => {}}
-          onClose={() => setGuestDemoMode(true)}
-          onNotify={setToast}
-        />
+        <p>{authChecked && !teacherUser ? "正在前往受邀验证入口…" : "正在验证教师身份…"}</p>
       </div>
     );
   }
@@ -298,6 +322,8 @@ export function TeacherApp() {
     const note = (noteDrafts[m.id] ?? m.teacherNote ?? "").trim();
     const errorType =
       errorTypeDrafts[m.id] ?? normalizeErrorType(m.errorType, m.subject);
+    const nowIso = new Date().toISOString();
+    const noteChanged = Boolean(note && note !== (m.teacherNote || "").trim());
     updateData((prev) => ({
       ...prev,
       mistakes: prev.mistakes.map((item) =>
@@ -306,14 +332,103 @@ export function TeacherApp() {
               ...item,
               errorType,
               teacherNote: note || item.teacherNote,
+              teacherNoteUpdatedAt: noteChanged ? nowIso : item.teacherNoteUpdatedAt,
               teacherReviewed: true,
               status: nextStatus || item.status,
-              lastReviewedAt: new Date().toISOString(),
+              lastReviewedAt: nowIso,
             }
           : item
       ),
     }));
     setToast("已保存教师批注与复核状态，学生端已同步可见。");
+  }
+
+  async function handleRefreshStudentProfile() {
+    if (!data || refreshingProfile) return;
+    setRefreshingProfile(true);
+    try {
+      const res = await fetch("/api/ai/profile", {
+        method: "POST",
+        headers: buildAiRequestHeaders(data.settings),
+        body: JSON.stringify({
+          englishGradeTrack: data.englishGradeTrack || "high_school",
+          mistakes: data.mistakes,
+          englishErrorMemory: data.englishErrorMemory || [],
+          essayReviews: data.essayReviews || [],
+          paperAnalyses: data.paperAnalyses || [],
+        }),
+      });
+      const json = (await res.json()) as { profile?: StudentProfile; error?: string };
+      if (!res.ok || !json.profile) throw new Error(json.error || "刷新学情画像失败");
+      updateData((prev) => ({ ...prev, studentProfile: json.profile }));
+      setToast("已为该生刷新全科学情画像并同步至学生端与家长端！");
+    } catch (e) {
+      setToast(e instanceof Error ? e.message : "刷新学情画像失败");
+    } finally {
+      setRefreshingProfile(false);
+    }
+  }
+
+  async function handleAssemblePaperForStudent() {
+    if (!data || assemblingForStudent) return;
+    setAssemblingForStudent(true);
+    try {
+      const activeProfile = data.studentProfile || buildLocalStudentProfile(data);
+      const res = await fetch("/api/question-bank/assemble", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          targetSubject: "全科",
+          gradeTrack: data.englishGradeTrack || "high_school",
+          weaknesses: activeProfile.weaknesses,
+          count: 6,
+          title: `${currentStudent?.displayName || "学生"} · 教师定向相似题组卷`,
+        }),
+      });
+      const json = (await res.json()) as { paper?: AssembledPaper; error?: string };
+      if (!res.ok || !json.paper) throw new Error(json.error || "题库组卷失败");
+      updateData((prev) => ({
+        ...prev,
+        assembledPapers: [json.paper!, ...(prev.assembledPapers || [])].slice(0, 20),
+      }));
+      setToast(
+        json.paper.questions.length > 0
+          ? `已按该生画像从题库匹配 ${json.paper.questions.length} 道相似题并同步给学生！`
+          : json.paper.notice || "题库当前为空，请先在「标准题库管理」导入题目。"
+      );
+    } catch (e) {
+      setToast(e instanceof Error ? e.message : "题库组卷失败");
+    } finally {
+      setAssemblingForStudent(false);
+    }
+  }
+
+  async function handleCopyStudentParentLink() {
+    if (!teacherUser || !currentStudent || copyingParentLink) return;
+    setCopyingParentLink(true);
+    try {
+      const res = await fetch("/api/parent/code", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ studentId: currentStudent.id }),
+      });
+      const json = (await res.json()) as { shareCode?: string; error?: string };
+      if (!res.ok || !json.shareCode) {
+        throw new Error(json.error || "生成家长链接失败");
+      }
+      const url = `${window.location.origin}/parent?code=${encodeURIComponent(json.shareCode)}`;
+      const msg = `【${currentStudent.displayName} 的本周学情周报 & 错题重做卷打印入口（只读）】\n点击查看：${url}\n家长查看码：${json.shareCode}`;
+      try {
+        await navigator.clipboard.writeText(msg);
+        setToast(`已复制「${currentStudent.displayName}」的家长端链接（查看码 ${json.shareCode}），可直接发家长微信！`);
+      } catch {
+        setToast(`家长查看码：${json.shareCode}（链接：${url}）`);
+      }
+    } catch (e) {
+      setToast(e instanceof Error ? e.message : "获取家长链接失败");
+    } finally {
+      setCopyingParentLink(false);
+    }
   }
 
   async function handleAiAssign() {
@@ -453,6 +568,21 @@ export function TeacherApp() {
         </nav>
 
         <div className="sidebar-footer">
+          {teacherUser && (
+            <button
+              type="button"
+              className="role-link-btn"
+              onClick={() => setShowStudentsModal(true)}
+            >
+              <UserPlus size={16} />
+              <span>
+                开通 / 管理学生
+                {pendingStudents.length > 0 ? `（${pendingStudents.length} 待审）` : ""}
+              </span>
+              <Users size={15} />
+            </button>
+          )}
+
           <button
             type="button"
             className="role-link-btn"
@@ -467,9 +597,9 @@ export function TeacherApp() {
             <Link2 size={15} />
           </button>
 
-          <Link href="/" className="role-link-btn">
+          <Link href="/?switch=1" className="role-link-btn">
             <ArrowLeft size={16} />
-            <span>返回学生端</span>
+            <span>切换客户端</span>
           </Link>
 
           <button
@@ -479,7 +609,13 @@ export function TeacherApp() {
           >
             <span className={`status-dot ${isLiveAi ? "live" : ""}`} />
             <div>
-              <strong>{isLiveAi ? "DeepSeek 已接入" : "演示模式（未填 Key）"}</strong>
+              <strong>
+                {hasServerKey && !data.settings.apiKey.trim()
+                  ? "AI 引擎在线"
+                  : isLiveAi
+                    ? "自定义 AI 已接入"
+                    : "演示模式（未配置）"}
+              </strong>
               <span>{isLiveAi ? data.settings.chatModel : "点击配置 API Key"}</span>
             </div>
             <Settings size={16} />
@@ -514,6 +650,21 @@ export function TeacherApp() {
                   ))}
                 </select>
               </label>
+            )}
+
+            {teacherUser && (
+              <button
+                type="button"
+                className="ios-circle-btn teacher-manage-btn"
+                title="开通学生账号与审批管理"
+                aria-label="开通学生账号与审批管理"
+                onClick={() => setShowStudentsModal(true)}
+              >
+                <UserPlus size={16} />
+                {pendingStudents.length > 0 && (
+                  <span className="ios-circle-dot warn" aria-hidden="true" />
+                )}
+              </button>
             )}
 
             {teacherUser && (
@@ -560,37 +711,182 @@ export function TeacherApp() {
               </h1>
             </div>
           </div>
-          {teacherUser && boundStudents.length === 0 ? (
+          {tab === "bank" ? (
+            <QuestionBankManager onNotify={setToast} />
+          ) : teacherUser && boundStudents.length === 0 ? (
             <section className="panel empty-box">
-              <Users size={34} />
-              <h3>还没有绑定任何学生</h3>
+              <UserPlus size={34} />
+              <h3>还没有开通或绑定任何学生</h3>
               <p>
-                你的教师邀请码是 <strong>{teacherUser.inviteCode}</strong>。让同学在学生端点击「登录/绑老师」输入此码，或在下方直接输入学生的邀请码（S- 开头）完成绑定，即可实时看到他的拍照错题与学情！
+                直接为学生创建账号密码发给对方即可登录，或让同学凭你的专属码{" "}
+                <strong>{teacherUser.inviteCode}</strong> 提交入班申请并在教师端确认通过。
               </p>
-              <button
-                type="button"
-                className="btn-primary"
-                onClick={() => setShowAuthModal(true)}
-              >
-                <Link2 size={16} />
-                打开绑定弹窗 / 复制邀请码
-              </button>
+              <div className="row-actions" style={{ flexWrap: "wrap", justifyContent: "center" }}>
+                <button
+                  type="button"
+                  className="btn-primary"
+                  onClick={() => setShowStudentsModal(true)}
+                >
+                  <UserPlus size={16} />
+                  {pendingStudents.length > 0
+                    ? `开通学生账号 / 处理 ${pendingStudents.length} 条待确认申请`
+                    : "直接开通第一个学生账号"}
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={() => setShowAuthModal(true)}
+                >
+                  <Link2 size={16} />
+                  查看邀请码
+                </button>
+              </div>
             </section>
           ) : (
             <>
               {teacherUser && currentStudent && (
-                <div className="alert info" style={{ marginBottom: 18 }}>
-                  当前正在查看已绑定学生：<strong>{currentStudent.displayName}</strong>（@{currentStudent.username}），批注与派题会实时同步至该生手机/电脑端。
+                <div className="teacher-student-toolbar">
+                  <div>
+                    当前正在查看已绑定学生：<strong>{currentStudent.displayName}</strong>（@
+                    {currentStudent.username}），批注与派题实时同步至学生端。
+                  </div>
+                  <div className="row-actions" style={{ flexWrap: "wrap" }}>
+                    <button
+                      type="button"
+                      className="btn-secondary sm"
+                      disabled={data.mistakes.length === 0}
+                      onClick={() => {
+                        const unmastered = data.mistakes.filter((m) => m.status !== "mastered");
+                        setPrintItems(unmastered.length > 0 ? unmastered : data.mistakes);
+                      }}
+                    >
+                      <Printer size={15} />
+                      导出错题重做卷
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-primary sm"
+                      disabled={copyingParentLink}
+                      onClick={() => void handleCopyStudentParentLink()}
+                    >
+                      {copyingParentLink ? (
+                        <LoaderCircle size={15} className="spin" />
+                      ) : (
+                        <HeartHandshake size={15} />
+                      )}
+                      复制家长查看链接
+                    </button>
+                  </div>
                 </div>
               )}
 
-              {tab === "overview" && (
-                <OverviewReport
-                  mistakes={data.mistakes}
-                  practices={data.practices}
-                  onNotify={setToast}
-                />
+              {!teacherUser && data.mistakes.length > 0 && (
+                <div className="teacher-student-toolbar">
+                  <span>演示模式 · 支持体验一键导出学生错题重做卷</span>
+                  <button
+                    type="button"
+                    className="btn-secondary sm"
+                    onClick={() => setPrintItems(data.mistakes)}
+                  >
+                    <Printer size={15} />
+                    导出错题重做卷
+                  </button>
+                </div>
               )}
+
+              {tab === "overview" && (() => {
+                const activeProfile = data.studentProfile || buildLocalStudentProfile(data);
+                const activeEngErrors = (data.englishErrorMemory || []).filter(
+                  (e) => e.status !== "resolved"
+                );
+                const latestEssay = (data.essayReviews || [])[0];
+                return (
+                  <div className="space-y-4">
+                    <section className="panel space-y-3">
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div>
+                          <div className="flex items-center gap-1.5 text-xs font-semibold" style={{ color: "var(--brand)" }}>
+                            <Target size={14} />
+                            <span>
+                              {ENGLISH_GRADE_TRACK_LABEL[activeProfile.gradeTrack]} · 动态学情画像
+                            </span>
+                          </div>
+                          <h2 className="mt-1 text-base font-bold" style={{ color: "var(--ink-primary)" }}>
+                            英语提分与全科试卷薄弱点汇总
+                          </h2>
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            className="btn-secondary sm"
+                            disabled={refreshingProfile}
+                            onClick={() => void handleRefreshStudentProfile()}
+                          >
+                            <RefreshCw size={14} className={refreshingProfile ? "spin" : ""} />
+                            {refreshingProfile ? "刷新中…" : "AI 刷新画像"}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-primary sm"
+                            disabled={assemblingForStudent}
+                            onClick={() => void handleAssemblePaperForStudent()}
+                          >
+                            <Layers size={14} />
+                            {assemblingForStudent ? "匹配中…" : "按画像从题库组卷"}
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="grid gap-3 md:grid-cols-2">
+                        <div
+                          className="rounded-xl p-3 text-xs leading-relaxed"
+                          style={{ background: "var(--bg-grouped-field)", color: "var(--ink-primary)" }}
+                        >
+                          <div className="mb-1 font-semibold" style={{ color: "var(--brand)" }}>
+                            全科综合画像
+                          </div>
+                          {activeProfile.overallSummary}
+                        </div>
+                        <div
+                          className="rounded-xl p-3 text-xs leading-relaxed"
+                          style={{ background: "var(--bg-grouped-field)", color: "var(--ink-primary)" }}
+                        >
+                          <div className="mb-1 font-semibold" style={{ color: "var(--ok-ink)" }}>
+                            英语专项跟踪（活跃错因 {activeEngErrors.length} 条
+                            {latestEssay ? ` · 最近作文 ${latestEssay.score}/${latestEssay.maxScore}` : ""}）
+                          </div>
+                          {activeProfile.englishFocusSummary}
+                        </div>
+                      </div>
+
+                      {activeProfile.weaknesses.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {activeProfile.weaknesses.slice(0, 6).map((w, idx) => (
+                            <span
+                              key={idx}
+                              className="rounded-full border px-2.5 py-1 text-xs"
+                              style={{
+                                background: "var(--bg-surface-elevated)",
+                                borderColor: "var(--border)",
+                                color: "var(--ink-primary)",
+                              }}
+                            >
+                              [{w.subject}] {w.topic}（权重 {w.weight}）
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </section>
+
+                    <OverviewReport
+                      mistakes={data.mistakes}
+                      practices={data.practices}
+                      studyActivityDates={data.studyActivityDates}
+                      onNotify={setToast}
+                    />
+                  </div>
+                );
+              })()}
 
               {tab === "review" && (
                 <div className="stack-lg">
@@ -655,6 +951,21 @@ export function TeacherApp() {
                                 <span className={`badge ${m.teacherReviewed ? "ok" : "warn"}`}>
                                   {m.teacherReviewed ? "教师已复核" : "待老师复核"}
                                 </span>
+                                {m.teacherNote && (
+                                  <span
+                                    className={`badge ${
+                                      hasUnreadTeacherNote(m) ? "neutral" : "ok"
+                                    }`}
+                                  >
+                                    {hasUnreadTeacherNote(m)
+                                      ? "批注待学生看"
+                                      : `学生已看懂${
+                                          m.teacherNoteReadAt
+                                            ? ` · ${new Date(m.teacherNoteReadAt).toLocaleDateString("zh-CN")}`
+                                            : ""
+                                        }`}
+                                  </span>
+                                )}
                                 <span className="badge info">{STATUS_LABEL[m.status]}</span>
                               </div>
                               <span className="meta-muted">
@@ -978,6 +1289,12 @@ export function TeacherApp() {
                                 <span className="badge brand">{q.subject}</span>
                                 <span className="badge">{q.topic}</span>
                                 <span className="badge warn">老师派发</span>
+                                {q.answerMode === "photo" && (
+                                  <span className="badge info">手写草稿交卷</span>
+                                )}
+                                {q.answerMode === "self_check" && (
+                                  <span className="badge">对照答案自评</span>
+                                )}
                               </div>
                               <span
                                 className={`badge ${
@@ -1002,6 +1319,25 @@ export function TeacherApp() {
                               <div className="mistake-reason-strip">
                                 <strong>学生提交：</strong>
                                 <span>{q.userAnswer}</span>
+                              </div>
+                            )}
+                            {q.userAnswerImageDataUrl && (
+                              <details className="mistake-details" open>
+                                <summary>
+                                  <ImageIcon size={14} style={{ display: "inline", marginRight: 5 }} />
+                                  查看学生手写草稿交卷原图
+                                </summary>
+                                <img
+                                  src={q.userAnswerImageDataUrl}
+                                  alt="学生手写草稿交卷图"
+                                  className="mistake-thumb"
+                                />
+                              </details>
+                            )}
+                            {q.aiFeedback && (
+                              <div className="teacher-note-strip">
+                                <strong>批改反馈：</strong>
+                                <MathMarkdown content={q.aiFeedback} className="inline-md" />
                               </div>
                             )}
                           </article>
@@ -1030,6 +1366,15 @@ export function TeacherApp() {
         </nav>
       </div>
 
+      {printItems && (
+        <MistakePrintModal
+          mistakes={printItems}
+          studentName={currentStudent?.displayName || "学生"}
+          defaultTitle={`${currentStudent?.displayName || "学生"} · 教师精选错题重做卷`}
+          onClose={() => setPrintItems(null)}
+        />
+      )}
+
       {showSystemMenu && (
         <SystemMenuSheet
           role="teacher"
@@ -1037,10 +1382,33 @@ export function TeacherApp() {
           peers={boundStudents}
           storageDriver={storageDriver}
           isLiveAi={isLiveAi}
+          hasServerKey={hasServerKey}
           modelName={data.settings.chatModel}
           onOpenAuth={() => setShowAuthModal(true)}
           onOpenSettings={() => setShowSettings(true)}
           onClose={() => setShowSystemMenu(false)}
+          onNotify={setToast}
+        />
+      )}
+
+      {showStudentsModal && teacherUser && (
+        <TeacherStudentsModal
+          teacherInviteCode={teacherUser.inviteCode}
+          peers={boundStudents}
+          pendingRequests={pendingStudents}
+          onUpdated={(nextPeers, nextPending) => {
+            setBoundStudents(nextPeers);
+            setPendingStudents(nextPending);
+            if (!selectedStudentId && nextPeers[0]?.id) {
+              setSelectedStudentId(nextPeers[0].id);
+              void fetchBoundStudentWorkspace(nextPeers[0].id, data.settings);
+            }
+          }}
+          onSelectStudent={(studentId) => {
+            setSelectedStudentId(studentId);
+            void fetchBoundStudentWorkspace(studentId, data.settings);
+          }}
+          onClose={() => setShowStudentsModal(false)}
           onNotify={setToast}
         />
       )}
@@ -1051,7 +1419,7 @@ export function TeacherApp() {
           user={teacherUser}
           peers={boundStudents}
           storageDriver={storageDriver}
-          allowGuestMode={!teacherUser}
+          allowGuestMode={false}
           onAuthSuccess={(u, p) => void handleTeacherAuthSuccess(u, p)}
           onPeersUpdated={(nextPeers) => {
             setBoundStudents(nextPeers);
@@ -1067,9 +1435,8 @@ export function TeacherApp() {
             setTeacherUser(null);
             setBoundStudents([]);
             setSelectedStudentId("");
-            setGuestDemoMode(false);
             setShowAuthModal(false);
-            setToast("已退出教师账号。");
+            router.replace("/?client=teacher");
           }}
           onClose={() => setShowAuthModal(false)}
           onNotify={setToast}
@@ -1087,7 +1454,7 @@ export function TeacherApp() {
               void saveWorkspace(next);
               return next;
             });
-            setToast("DeepSeek 配置已保存。");
+            setToast("AI 引擎配置已保存。");
           }}
           onExport={() => {
             const json = exportWorkspaceJson(data);

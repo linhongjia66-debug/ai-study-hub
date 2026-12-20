@@ -20,7 +20,7 @@ export async function POST(req: Request) {
     const storageDriver = await getDbDriverAsync();
     return NextResponse.json(
       { user, peers, storageDriver },
-      { headers: { "Set-Cookie": buildSessionCookieHeader(token) } }
+      { headers: { "Set-Cookie": buildSessionCookieHeader(token, req) } }
     );
   } catch (err) {
     const message = err instanceof Error ? err.message : "登录失败";

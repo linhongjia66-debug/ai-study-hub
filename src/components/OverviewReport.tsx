@@ -4,6 +4,8 @@ import { useMemo, useState } from "react";
 import {
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   ClipboardCopy,
   Clock,
   Flame,
@@ -13,18 +15,22 @@ import {
   Sparkles,
 } from "lucide-react";
 import { normalizeErrorType } from "@/lib/ai-prompts";
+import { calculateStreakDays, isMistakeDueForReview } from "@/lib/review-scheduler";
 import { ERROR_TYPES, SUBJECTS, type GeneratedQuestion, type MistakeItem } from "@/types/study";
 
 export function OverviewReport({
   mistakes,
   practices,
+  studyActivityDates,
   onNotify,
 }: {
   mistakes: MistakeItem[];
   practices: GeneratedQuestion[];
+  studyActivityDates?: string[];
   onNotify: (msg: string) => void;
 }) {
   const [copied, setCopied] = useState(false);
+  const [showRawSummary, setShowRawSummary] = useState(false);
 
   const stats = useMemo(() => {
     const total = mistakes.length;
@@ -33,6 +39,10 @@ export function OverviewReport({
     const mastered = mistakes.filter((m) => m.status === "mastered").length;
     const gradedPractices = practices.filter((p) => p.gradedAt);
     const correctPractices = gradedPractices.filter((p) => p.isCorrect === true).length;
+    const dueCount = mistakes.filter((m) => isMistakeDueForReview(m)).length;
+    const teacherAssigned = practices.filter((p) => p.assignedByTeacher);
+    const teacherAssignedDone = teacherAssigned.filter((p) => Boolean(p.gradedAt)).length;
+    const { streakDays, studiedToday } = calculateStreakDays(studyActivityDates);
 
     const bySubject = SUBJECTS.map((subject) => ({
       subject,
@@ -72,11 +82,16 @@ export function OverviewReport({
       practiceTotal: practices.length,
       gradedCount: gradedPractices.length,
       correctPractices,
+      dueCount,
+      teacherAssignedTotal: teacherAssigned.length,
+      teacherAssignedDone,
+      streakDays,
+      studiedToday,
       bySubject,
       byErrorType,
       topWeakTopics,
     };
-  }, [mistakes, practices]);
+  }, [mistakes, practices, studyActivityDates]);
 
   const maxSubjectCount = Math.max(1, ...stats.bySubject.map((x) => x.count));
   const maxErrorCount = Math.max(1, ...stats.byErrorType.map((x) => x.count));
@@ -87,7 +102,8 @@ export function OverviewReport({
       `【学情阶段简报 · ${today}】`,
       `一、错题归档进度`,
       `- 累计收录错题：${stats.total} 道（待复习 ${stats.unreviewed} 道，巩固中 ${stats.practicing} 道，已独立攻克 ${stats.mastered} 道）`,
-      `- AI 变式巩固：已生成 ${stats.practiceTotal} 道，完成批改 ${stats.gradedCount} 道（核对正确 ${stats.correctPractices} 道）`,
+      `- 复习打卡与督促：连续学习 ${stats.streakDays} 天（${stats.studiedToday ? "今日已打卡" : "今日待复盘"}），当前到期积压 ${stats.dueCount} 题`,
+      `- 老师派题完成率：${stats.teacherAssignedTotal > 0 ? `${stats.teacherAssignedDone}/${stats.teacherAssignedTotal} 道` : "暂无派题"}；AI 变式巩固已完成 ${stats.gradedCount}/${stats.practiceTotal} 道（核对正确 ${stats.correctPractices} 道）`,
       ``,
       `二、各学科错题分布`,
       ...(stats.bySubject.length
@@ -170,6 +186,35 @@ export function OverviewReport({
             </strong>
           </div>
           <span className="ios-reminder-label">变式题已批改</span>
+        </div>
+      </div>
+
+      {/* 新增：教学督促三项核心指标（连续打卡 / 到期未复习 / 派题完成率） */}
+      <div className="teacher-supervise-strip">
+        <div className="teacher-supervise-item">
+          <Flame size={16} />
+          <div>
+            <strong>{stats.streakDays} 天</strong>
+            <span>{stats.studiedToday ? "连续复习打卡（今日已学）" : "连续复习打卡（今日待学）"}</span>
+          </div>
+        </div>
+        <div className="teacher-supervise-item">
+          <Clock size={16} />
+          <div>
+            <strong>{stats.dueCount} 题</strong>
+            <span>当前到期积压未复盘</span>
+          </div>
+        </div>
+        <div className="teacher-supervise-item">
+          <CheckCircle2 size={16} />
+          <div>
+            <strong>
+              {stats.teacherAssignedTotal > 0
+                ? `${stats.teacherAssignedDone}/${stats.teacherAssignedTotal}`
+                : "暂无"}
+            </strong>
+            <span>老师派题已完成</span>
+          </div>
         </div>
       </div>
 
@@ -260,11 +305,53 @@ export function OverviewReport({
         )}
       </section>
 
-      <section className="panel stack-sm">
-        <div className="section-head">
-          <h3>简报预览（可直接发给家长 / 老师）</h3>
+      <section className="panel report-share-card">
+        <div className="report-share-head">
+          <div className="report-share-title-wrap">
+            <span className="report-share-kicker">微信 / 家校沟通摘要</span>
+            <h3>阶段学情简报</h3>
+          </div>
+          <button type="button" className="btn-primary sm" onClick={copySummary}>
+            {copied ? <Check size={15} /> : <ClipboardCopy size={15} />}
+            {copied ? "已复制文本" : "复制发微信"}
+          </button>
         </div>
-        <pre className="report-preview">{buildWeeklySummary()}</pre>
+
+        <p className="report-share-lead">
+          {stats.total === 0
+            ? "当前暂未收录错题，学生上传作业并复盘后将自动生成可读简报。"
+            : `累计收录 ${stats.total} 道错题，已独立攻克 ${stats.mastered} 道，当前到期积压 ${stats.dueCount} 题${
+                stats.topWeakTopics[0]
+                  ? `；下一阶段建议优先巩固「${stats.topWeakTopics[0].subject} · ${stats.topWeakTopics[0].topic}」。`
+                  : "。"
+              }`}
+        </p>
+
+        <div className="report-share-pills">
+          <span>连续复习 {stats.streakDays} 天</span>
+          <span>
+            派题进度{" "}
+            {stats.teacherAssignedTotal > 0
+              ? `${stats.teacherAssignedDone}/${stats.teacherAssignedTotal}`
+              : "暂无派题"}
+          </span>
+          {stats.byErrorType[0] && <span>高频错因：{stats.byErrorType[0].type}</span>}
+        </div>
+
+        <div className="report-share-footer">
+          <button
+            type="button"
+            className="report-raw-toggle"
+            onClick={() => setShowRawSummary((v) => !v)}
+          >
+            {showRawSummary ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+            <span>{showRawSummary ? "收起微信纯文本" : "查看待发送的纯文本内容"}</span>
+          </button>
+        </div>
+
+        {showRawSummary && (
+          <pre className="report-preview">{buildWeeklySummary()}</pre>
+        )}
       </section>
     </div>
   );

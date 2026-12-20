@@ -2,16 +2,21 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowUp,
   BookmarkPlus,
+  Brain,
   Camera,
   Check,
   CheckCircle2,
   Clock,
   Compass,
+  FileText,
+  Flame,
   Image as ImageIcon,
   Layers,
   LoaderCircle,
   MoreHorizontal,
+  Plus,
   RefreshCw,
   Sparkles,
   Trash2,
@@ -23,8 +28,12 @@ import {
   compressImageFile,
   cropImageDataUrl,
   downscaleImageDataUrl,
-  rotateImageDataUrl,
+  getNextRotationDeg,
+  rotateImageFromOrigin,
+  type RotationDeg,
 } from "@/lib/image-utils";
+import { latexToReadablePreview } from "@/lib/math-markdown";
+import { findMatchingMistake } from "@/lib/review-scheduler";
 import { ImageCropper } from "./ImageCropper";
 import { MathMarkdown } from "./MathMarkdown";
 import {
@@ -138,31 +147,66 @@ const QUICK_NOTES = [
 
 type SheetTab = "answer" | "diagnosis" | "guide";
 
+interface RotationSnapshot {
+  imageDataUrl: string;
+  imageMeta: string;
+  regions: DetectedQuestionRegion[];
+  selectedRegionIds: string[];
+  activeRegionId: string;
+  solvedByRegion: Record<string, ScannedCandidate>;
+  regionErrors: Record<string, string>;
+  dirtyRegionIds: Record<string, boolean>;
+  savedRegionIds: Record<string, boolean>;
+  scanNotice: string;
+}
+
 export function ScanWorkspace({
   settings,
   hasServerKey,
+  mistakes = [],
   scanHistory,
+  openHistoryTrigger,
+  resetTrigger,
+  dueCount = 0,
+  onOpenTodayReview,
+  onOpenMistakes,
+  onQuickAskText,
+  onEmptyStateChange,
+  onUpdatePenConvention,
   onRecordScanHistory,
   onDeleteScanHistory,
   onMarkScanHistorySaved,
   onSaveMistakes,
+  onSyncMistakeByStem,
   onAskCandidate,
   onNotify,
 }: {
   settings: AiSettings;
   hasServerKey: boolean;
+  mistakes?: MistakeItem[];
   scanHistory: ScanHistoryItem[];
+  openHistoryTrigger?: number;
+  resetTrigger?: number;
+  dueCount?: number;
+  onOpenTodayReview?: () => void;
+  onOpenMistakes?: () => void;
+  onQuickAskText?: (text: string, mode: TutorMode) => void;
+  onEmptyStateChange?: (isEmpty: boolean) => void;
+  onUpdatePenConvention?: (next: PenConvention) => void;
   onRecordScanHistory: (entries: ScanHistoryItem[]) => void;
   onDeleteScanHistory: (id: string) => void;
   onMarkScanHistorySaved: (id: string) => void;
   onSaveMistakes: (items: MistakeItem[]) => void;
+  onSyncMistakeByStem?: (stem: string, patch: Partial<MistakeItem>) => boolean;
   onAskCandidate: (candidate: ScannedCandidate, mode: TutorMode, imageDataUrl?: string) => void;
   onNotify: (msg: string) => void;
 }) {
+  const [originImageDataUrl, setOriginImageDataUrl] = useState("");
+  const [rotationDeg, setRotationDeg] = useState<RotationDeg>(0);
   const [imageDataUrl, setImageDataUrl] = useState("");
   const [imageMeta, setImageMeta] = useState("");
   const [penConvention, setPenConvention] = useState<PenConvention>(
-    "black_answer_red_correction"
+    settings.penConvention || "black_answer_red_correction"
   );
   const [subjectHint, setSubjectHint] = useState("自动识别");
   const [sourceLabel, setSourceLabel] = useState("");
@@ -170,11 +214,59 @@ export function ScanWorkspace({
   const [scanScope, setScanScope] = useState<"wrong_only" | "all">("wrong_only");
   const [solveMode, setSolveMode] = useState<"fast" | "deep">("fast");
   const [showHistoryModal, setShowHistoryModal] = useState(false);
+  const [historySubjectFilter, setHistorySubjectFilter] = useState<string>("全部");
   const [activeHistoryItem, setActiveHistoryItem] = useState<ScanHistoryItem | null>(null);
+  const [quickPrompt, setQuickPrompt] = useState("");
+  const [showPlusMenu, setShowPlusMenu] = useState(false);
+
+  useEffect(() => {
+    onEmptyStateChange?.(!imageDataUrl);
+  }, [imageDataUrl, onEmptyStateChange]);
+
+  useEffect(() => {
+    if (settings.penConvention) {
+      setPenConvention(settings.penConvention);
+    }
+  }, [settings.penConvention]);
+
+  useEffect(() => {
+    if (openHistoryTrigger && openHistoryTrigger > 0) {
+      setShowHistoryModal(true);
+    }
+  }, [openHistoryTrigger]);
+
+  useEffect(() => {
+    if (resetTrigger && resetTrigger > 0) {
+      detectAbortRef.current?.abort();
+      detectAbortRef.current = null;
+      detectReqSeqRef.current += 1;
+      rotationCacheRef.current = {};
+      rotationDegRef.current = 0;
+      setOriginImageDataUrl("");
+      setRotationDeg(0);
+      setImageDataUrl("");
+      setImageMeta("");
+      setShowPlusMenu(false);
+      setRegions([]);
+      setSelectedRegionIds([]);
+      setActiveRegionId("");
+      setSolvedByRegion({});
+      setRegionErrors({});
+      setDirtyRegionIds({});
+      setWholePageCandidates([]);
+      setActiveWholeIdx(0);
+      setSavedRegionIds({});
+      setSavedWholeIds({});
+      setDetecting(false);
+      setScanError("");
+      setScanNotice("");
+    }
+  }, [resetTrigger]);
 
   // 两步走状态
   const [detecting, setDetecting] = useState(false);
   const [solvingId, setSolvingId] = useState("");
+  const [solveProgressText, setSolveProgressText] = useState("");
   const [wholeScanning, setWholeScanning] = useState(false);
   const [batchProgress, setBatchProgress] = useState("");
   const [scanError, setScanError] = useState("");
@@ -201,8 +293,126 @@ export function ScanWorkspace({
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
+  const detectAbortRef = useRef<AbortController | null>(null);
+  const detectReqSeqRef = useRef(0);
+  const solveReqSeqRef = useRef(0);
+  const rotationCacheRef = useRef<Partial<Record<RotationDeg, RotationSnapshot>>>({});
+  const rotationDegRef = useRef<RotationDeg>(0);
 
-  function resetAllResults() {
+  async function fetchScanWithStream(
+    payload: Record<string, unknown>,
+    modeLabel: string,
+    onProgressText?: (text: string) => void
+  ): Promise<{
+    items?: ScannedCandidate[];
+    skippedCorrectCount?: number;
+    notice?: string;
+    error?: string;
+  }> {
+    const res = await fetch("/api/ai/scan", {
+      method: "POST",
+      headers: {
+        ...buildAiRequestHeaders(settings),
+        Accept: "text/event-stream",
+      },
+      body: JSON.stringify({ ...payload, stream: true }),
+    });
+
+    const ct = (res.headers.get("content-type") || "").toLowerCase();
+    if (!res.ok || !res.body || !ct.includes("text/event-stream")) {
+      const data = (await res.json()) as {
+        items?: ScannedCandidate[];
+        skippedCorrectCount?: number;
+        notice?: string;
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(data.error || "题目解析失败，请重试");
+      }
+      return data;
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let finalData: {
+      items?: ScannedCandidate[];
+      skippedCorrectCount?: number;
+      notice?: string;
+      error?: string;
+    } | null = null;
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop() || "";
+
+      for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (!line.startsWith("data:")) continue;
+        const raw = line.slice(5).trim();
+        if (!raw || raw === "[DONE]") continue;
+        try {
+          const ev = JSON.parse(raw) as {
+            type?: string;
+            phase?: "thinking" | "writing";
+            reasoningChars?: number;
+            contentChars?: number;
+            payload?: {
+              items?: ScannedCandidate[];
+              skippedCorrectCount?: number;
+              notice?: string;
+              error?: string;
+            };
+            error?: string;
+          };
+          if (ev.type === "error") {
+            throw new Error(ev.error || "题目解析失败，请重试");
+          }
+          if (ev.type === "progress" && onProgressText) {
+            if (ev.phase === "writing") {
+              onProgressText(
+                `${modeLabel} · 正在整理规范解析与答案${ev.contentChars ? `（已生成 ${ev.contentChars} 字）` : "…"}`
+              );
+            } else {
+              onProgressText(
+                `${modeLabel} · 正在读题并核对推导${ev.reasoningChars ? `（已验算 ${ev.reasoningChars} 字）` : "…"}`
+              );
+            }
+          }
+          if (ev.type === "result" && ev.payload) {
+            finalData = ev.payload;
+          }
+        } catch (err) {
+          if (err instanceof Error && err.message !== "Unexpected end of JSON input") {
+            throw err;
+          }
+        }
+      }
+    }
+
+    if (!finalData) {
+      throw new Error("解析响应意外中断，请重试。");
+    }
+    return finalData;
+  }
+
+  function cancelPendingDetect() {
+    detectAbortRef.current?.abort();
+    detectAbortRef.current = null;
+    detectReqSeqRef.current += 1;
+    setDetecting(false);
+  }
+
+  function resetAllResults(clearRotationCache = false) {
+    cancelPendingDetect();
+    if (clearRotationCache) {
+      rotationCacheRef.current = {};
+      rotationDegRef.current = 0;
+      setRotationDeg(0);
+    }
     setRegions([]);
     setSelectedRegionIds([]);
     setActiveRegionId("");
@@ -225,21 +435,30 @@ export function ScanWorkspace({
     overridePen?: PenConvention
   ) {
     if (!targetDataUrl) return;
+    detectAbortRef.current?.abort();
+    const controller = new AbortController();
+    detectAbortRef.current = controller;
+    const reqSeq = ++detectReqSeqRef.current;
+
     setDetecting(true);
     setScanError("");
     setRegionErrors({});
     setScanNotice("");
     setWholePageCandidates([]);
     try {
-      // 阿里云读光 OCR 按张计费，传 1440px 高清图可显著提升小字与密集习题切题准确率
-      const detectImageUrl = await downscaleImageDataUrl(targetDataUrl, 1440, 0.84);
+      // 若前端刚压过 1280px 以内的小图，直接复用避免多余二次 Canvas 重绘
+      const approxKb = Math.round((targetDataUrl.length * 3) / 4 / 1024);
+      const detectImageUrl =
+        approxKb > 420 ? await downscaleImageDataUrl(targetDataUrl, 1440, 0.82) : targetDataUrl;
+      if (controller.signal.aborted || reqSeq !== detectReqSeqRef.current) return;
       const res = await fetch("/api/ai/detect", {
         method: "POST",
         headers: buildAiRequestHeaders(settings),
+        signal: controller.signal,
         body: JSON.stringify({
           imageDataUrl: detectImageUrl,
           penConvention: overridePen || penConvention,
-          subjectHint,
+          subjectHint: subjectHint === "自动识别" ? undefined : subjectHint,
         }),
       });
       const data = (await res.json()) as {
@@ -247,6 +466,7 @@ export function ScanWorkspace({
         notice?: string;
         error?: string;
       };
+      if (controller.signal.aborted || reqSeq !== detectReqSeqRef.current) return;
       if (!res.ok || !data.regions) {
         throw new Error(data.error || "整页切题失败");
       }
@@ -258,15 +478,30 @@ export function ScanWorkspace({
       setInteractionMode("pick");
       if (data.notice) setScanNotice(data.notice);
 
-      // 切完题后仅选中首题，不自动盲解，等你点哪道题才解哪道题（避免浪费 API 费用）
       const firstTarget = data.regions.find(isWrongLikeRegion) || data.regions[0];
       if (firstTarget) {
         setActiveRegionId(firstTarget.id);
+        // 拍单题（仅切出 1 道题）时免去人工二次点击，直接自动开解提速；多题维持按需点解省钱
+        if (data.regions.length === 1) {
+          void solveSingleRegion(firstTarget, targetDataUrl);
+        }
       }
     } catch (e) {
+      if (
+        controller.signal.aborted ||
+        reqSeq !== detectReqSeqRef.current ||
+        (e instanceof Error && e.name === "AbortError")
+      ) {
+        return;
+      }
       setScanError(e instanceof Error ? e.message : "整页切题失败");
     } finally {
-      setDetecting(false);
+      if (reqSeq === detectReqSeqRef.current) {
+        setDetecting(false);
+        if (detectAbortRef.current === controller) {
+          detectAbortRef.current = null;
+        }
+      }
     }
   }
 
@@ -275,9 +510,12 @@ export function ScanWorkspace({
       setScanError("请上传 JPG、PNG 或 WebP 格式的作业/试卷照片。");
       return;
     }
-    resetAllResults();
+    resetAllResults(true);
     try {
       const compressed = await compressImageFile(file);
+      setOriginImageDataUrl(compressed.dataUrl);
+      setRotationDeg(0);
+      rotationDegRef.current = 0;
       setImageDataUrl(compressed.dataUrl);
       setImageMeta(
         `${file.name} · ${compressed.width}×${compressed.height} · 约 ${compressed.sizeKb} KB`
@@ -311,8 +549,11 @@ export function ScanWorkspace({
   });
 
   function loadDemoImage() {
-    resetAllResults();
+    resetAllResults(true);
     const demoUrl = buildDemoSampleSheetDataUrl();
+    setOriginImageDataUrl(demoUrl);
+    setRotationDeg(0);
+    rotationDegRef.current = 0;
     setImageDataUrl(demoUrl);
     setImageMeta("演示作业样卷（高一物理 2 道题）");
     setSubjectHint("物理");
@@ -321,12 +562,63 @@ export function ScanWorkspace({
   }
 
   async function handleRotateImage() {
-    if (!imageDataUrl) return;
+    const baseOrigin = originImageDataUrl || imageDataUrl;
+    if (!baseOrigin) return;
+
+    const curDeg = rotationDegRef.current;
+    // 仅在当前角度已有切题或解析结果时存入快照，避免把切题中的空快照覆盖有效缓存
+    if (regions.length > 0 || Object.keys(solvedByRegion).length > 0) {
+      rotationCacheRef.current[curDeg] = {
+        imageDataUrl,
+        imageMeta,
+        regions,
+        selectedRegionIds,
+        activeRegionId,
+        solvedByRegion,
+        regionErrors,
+        dirtyRegionIds,
+        savedRegionIds,
+        scanNotice,
+      };
+    }
+
+    const nextDeg = getNextRotationDeg(curDeg, 90);
+    rotationDegRef.current = nextDeg;
+    setRotationDeg(nextDeg);
+    cancelPendingDetect();
+
+    const cached = rotationCacheRef.current[nextDeg];
+    if (cached && cached.imageDataUrl) {
+      setImageDataUrl(cached.imageDataUrl);
+      setImageMeta(cached.imageMeta);
+      setRegions(cached.regions);
+      setSelectedRegionIds(cached.selectedRegionIds);
+      setActiveRegionId(cached.activeRegionId);
+      setSolvedByRegion(cached.solvedByRegion);
+      setRegionErrors(cached.regionErrors);
+      setDirtyRegionIds(cached.dirtyRegionIds);
+      setSavedRegionIds(cached.savedRegionIds);
+      setWholePageCandidates([]);
+      setActiveWholeIdx(0);
+      setScanError("");
+      setScanNotice(cached.scanNotice);
+      if (nextDeg === 0) {
+        onNotify("已回到正向原图，原有题框与解析已完整恢复。");
+      }
+      return;
+    }
+
     try {
-      const rotated = await rotateImageDataUrl(imageDataUrl, 90);
+      const rotated = await rotateImageFromOrigin(baseOrigin, nextDeg);
+      // 防止连续点击旋转时前一次异步 canvas 绘制覆盖了更新的角度
+      if (rotationDegRef.current !== nextDeg) return;
+      const metaText =
+        nextDeg === 0
+          ? `正向原图 · ${rotated.width}×${rotated.height} · 约 ${rotated.sizeKb} KB`
+          : `已旋转 ${nextDeg}° · ${rotated.width}×${rotated.height} · 约 ${rotated.sizeKb} KB`;
       setImageDataUrl(rotated.dataUrl);
-      setImageMeta(`已旋转 · ${rotated.width}×${rotated.height} · 约 ${rotated.sizeKb} KB`);
-      resetAllResults();
+      setImageMeta(metaText);
+      resetAllResults(false);
       void runDetectRegions(rotated.dataUrl);
     } catch (e) {
       setScanError(e instanceof Error ? e.message : "旋转图片失败");
@@ -375,9 +667,13 @@ export function ScanWorkspace({
     }
 
     const effectiveMode = options?.mode || solveMode;
-    const includeContext = Boolean(options?.includeContext);
+    const includeContext =
+      options?.includeContext ?? effectiveMode === "deep";
+    const reqSeq = ++solveReqSeqRef.current;
+    const modeLabel = effectiveMode === "deep" ? "深度推理" : "极速验算";
 
     setSolvingId(region.id);
+    setSolveProgressText(`${modeLabel} · 正在裁剪题目并连接解析引擎…`);
     setRegionErrors((prev) => {
       if (!prev[region.id]) return prev;
       const next = { ...prev };
@@ -385,35 +681,49 @@ export function ScanWorkspace({
       return next;
     });
     try {
-      const croppedUrl = await cropImageDataUrl(sourceUrl, region.bbox);
+      // 极速模式裁剪为 896px / 0.75（清晰度无损、上传体积减半提速降本），深度模式保持高清 1200px / 0.85
+      const croppedUrl = await cropImageDataUrl(
+        sourceUrl,
+        region.bbox,
+        effectiveMode === "deep" ? 1200 : 896,
+        effectiveMode === "deep" ? 0.85 : 0.75
+      );
       const contextUrl = includeContext
         ? await downscaleImageDataUrl(sourceUrl, 1024, 0.72)
         : undefined;
-      const res = await fetch("/api/ai/scan", {
-        method: "POST",
-        headers: buildAiRequestHeaders(settings),
-        body: JSON.stringify({
+      if (reqSeq !== solveReqSeqRef.current) return null;
+
+      const data = await fetchScanWithStream(
+        {
           imageDataUrl: croppedUrl,
           contextImageDataUrl: contextUrl,
-          subjectHint: subjectHint === "自动识别" ? region.subject : subjectHint,
+          // 自动识别模式下绝不把 OCR 猜测学科硬锁定给模型，避免政治/文科题被强行误判为物理
+          subjectHint: subjectHint === "自动识别" ? undefined : subjectHint,
           extraNote: extraNote.trim() || undefined,
           scanScope: "cropped_focus",
           penConvention,
           regionId: region.id,
           ocrText: region.ocrText,
           solveMode: effectiveMode,
-        }),
-      });
-      const data = (await res.json()) as {
-        items?: ScannedCandidate[];
-        notice?: string;
-        error?: string;
-      };
-      if (!res.ok || !data.items || data.items.length === 0) {
+        },
+        modeLabel,
+        (txt) => {
+          if (reqSeq === solveReqSeqRef.current) {
+            setSolveProgressText(txt);
+          }
+        }
+      );
+      if (reqSeq !== solveReqSeqRef.current) return null;
+      if (!data.items || data.items.length === 0) {
         throw new Error(data.error || "该框选区域解析失败");
       }
       const primary = mergeBlockCandidates(data.items, region.id, croppedUrl);
+      primary.solveModeUsed = effectiveMode;
       setSolvedByRegion((prev) => ({ ...prev, [region.id]: primary }));
+      // 若视觉模型精准识别出了真实学科，同步回写该框的 subject，避免后续展示不一致
+      setRegions((prev) =>
+        prev.map((r) => (r.id === region.id ? { ...r, subject: primary.subject } : r))
+      );
       setRegionErrors((prev) => {
         if (!prev[region.id]) return prev;
         const next = { ...prev };
@@ -432,40 +742,43 @@ export function ScanWorkspace({
       if (data.notice) setScanNotice(data.notice);
       return primary;
     } catch (e) {
+      if (reqSeq !== solveReqSeqRef.current) return null;
       const msg = e instanceof Error ? e.message : "单题解析失败";
       setRegionErrors((prev) => ({ ...prev, [region.id]: msg }));
       return null;
     } finally {
-      setSolvingId((cur) => (cur === region.id ? "" : cur));
+      if (reqSeq === solveReqSeqRef.current) {
+        setSolvingId((cur) => (cur === region.id ? "" : cur));
+        setSolveProgressText("");
+      }
     }
   }
 
   async function runWholePageScan() {
     if (!imageDataUrl || wholeScanning) return;
     setWholeScanning(true);
+    setSolveProgressText(
+      solveMode === "deep"
+        ? "深度推理 · 正在识别整页题目…"
+        : "极速验算 · 正在识别整页题目…"
+    );
     setScanError("");
     setScanNotice("");
     setActiveRegionId("");
     try {
-      const res = await fetch("/api/ai/scan", {
-        method: "POST",
-        headers: buildAiRequestHeaders(settings),
-        body: JSON.stringify({
+      const data = await fetchScanWithStream(
+        {
           imageDataUrl,
-          subjectHint,
+          subjectHint: subjectHint === "自动识别" ? undefined : subjectHint,
           extraNote: extraNote.trim() || undefined,
           scanScope,
           penConvention,
           solveMode,
-        }),
-      });
-      const data = (await res.json()) as {
-        items?: ScannedCandidate[];
-        skippedCorrectCount?: number;
-        notice?: string;
-        error?: string;
-      };
-      if (!res.ok || !data.items) {
+        },
+        solveMode === "deep" ? "整图深度" : "整图极速",
+        (txt) => setSolveProgressText(txt)
+      );
+      if (!data.items) {
         throw new Error(data.error || "整图识别失败，请重试");
       }
       setWholePageCandidates(data.items);
@@ -484,6 +797,7 @@ export function ScanWorkspace({
       setScanError(e instanceof Error ? e.message : "识卷请求失败");
     } finally {
       setWholeScanning(false);
+      setSolveProgressText("");
     }
   }
 
@@ -494,15 +808,38 @@ export function ScanWorkspace({
       indexLabel: `第 ${idx} 题`,
       bbox,
       summary: "手动框选题目区域",
-      subject: subjectHint === "自动识别" ? "物理" : (subjectHint as Subject),
+      subject: subjectHint === "自动识别" ? "其他" : (subjectHint as Subject),
       statusGuess: "wrong",
       hasRedMark: true,
       isManual: true,
+      source: "manual",
     };
     setRegions((prev) => [...prev, manual]);
     setSelectedRegionIds((prev) => [...prev, manual.id]);
     setInteractionMode("pick");
-    void solveSingleRegion(manual);
+    void solveSingleRegion(manual, undefined, true);
+  }
+
+  function handleFinishEditRegion(id: string, finalBox: NormalizedBox) {
+    const existing = regions.find((r) => r.id === id);
+    if (!existing) return;
+    // 调整题框后立即清掉旧的 ocrText 与旧解析结果，确保按最新框选区域重新识图解析
+    const updatedRegion: DetectedQuestionRegion = {
+      ...existing,
+      bbox: finalBox,
+      ocrText: undefined,
+      isManual: true,
+    };
+    setRegions((prev) => prev.map((r) => (r.id === id ? updatedRegion : r)));
+    setSolvedByRegion((prev) => {
+      if (!prev[id]) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+    setDirtyRegionIds((prev) => ({ ...prev, [id]: true }));
+    setInteractionMode("pick");
+    void solveSingleRegion(updatedRegion, undefined, true);
   }
 
   function toggleRegionSelected(regionId: string) {
@@ -539,6 +876,7 @@ export function ScanWorkspace({
     onSaveMistakes([item]);
     if (candidate.regionId) {
       setSavedRegionIds((prev) => ({ ...prev, [candidate.regionId!]: true }));
+      setSelectedRegionIds((prev) => prev.filter((id) => id !== candidate.regionId));
     }
     if (wholeId) {
       setSavedWholeIds((prev) => ({ ...prev, [wholeId]: true }));
@@ -572,9 +910,11 @@ export function ScanWorkspace({
   }
 
   async function batchSolveAndSaveSelectedRegions() {
-    const targetRegions = regions.filter((r) => selectedRegionIds.includes(r.id));
+    const targetRegions = regions.filter(
+      (r) => selectedRegionIds.includes(r.id) && !effectiveSavedRegionIds[r.id]
+    );
     if (targetRegions.length === 0 || solvingId) {
-      onNotify("请先在上方题号里点选要收录的题目。");
+      onNotify("所选题目均已收录，或请先点选未收录题号。");
       return;
     }
 
@@ -587,17 +927,23 @@ export function ScanWorkspace({
         setSolvingId(reg.id);
         let solved = dirtyRegionIds[reg.id] ? undefined : solvedByRegion[reg.id];
         if (!solved) {
-          const croppedUrl = await cropImageDataUrl(imageDataUrl, reg.bbox);
+          const croppedUrl = await cropImageDataUrl(
+            imageDataUrl,
+            reg.bbox,
+            solveMode === "deep" ? 1200 : 896,
+            solveMode === "deep" ? 0.85 : 0.75
+          );
           const res = await fetch("/api/ai/scan", {
             method: "POST",
             headers: buildAiRequestHeaders(settings),
             body: JSON.stringify({
               imageDataUrl: croppedUrl,
-              subjectHint: subjectHint === "自动识别" ? reg.subject : subjectHint,
+              subjectHint: subjectHint === "自动识别" ? undefined : subjectHint,
               extraNote: extraNote.trim() || undefined,
               scanScope: "cropped_focus",
               penConvention,
               regionId: reg.id,
+              ocrText: reg.ocrText,
               solveMode,
             }),
           });
@@ -656,6 +1002,7 @@ export function ScanWorkspace({
         if (c.regionId) marked[c.regionId] = true;
       });
       setSavedRegionIds((prev) => ({ ...prev, ...marked }));
+      setSelectedRegionIds((prev) => prev.filter((id) => !marked[id]));
       setShowBatchDrawer(false);
     } catch (e) {
       setScanError(e instanceof Error ? e.message : "批量收录失败");
@@ -677,9 +1024,35 @@ export function ScanWorkspace({
       ? solvedByRegion[activeRegionId]
       : undefined;
 
+  const effectiveSavedRegionIds = useMemo(() => {
+    const map: Record<string, boolean> = { ...savedRegionIds };
+    for (const [regId, cand] of Object.entries(solvedByRegion)) {
+      if (!map[regId] && cand?.stem && findMatchingMistake(mistakes, cand.stem)) {
+        map[regId] = true;
+      }
+    }
+    return map;
+  }, [savedRegionIds, solvedByRegion, mistakes]);
+
   const isCurrentSaved = isWholeMode
-    ? !!(currentCandidate && savedWholeIds[currentCandidate.tempId])
-    : !!(activeRegionId && savedRegionIds[activeRegionId]);
+    ? !!(
+        currentCandidate &&
+        (savedWholeIds[currentCandidate.tempId] ||
+          Boolean(findMatchingMistake(mistakes, currentCandidate.stem)))
+      )
+    : !!(activeRegionId && effectiveSavedRegionIds[activeRegionId]);
+
+  const unsavedRegionIds = useMemo(
+    () => regions.filter((r) => !effectiveSavedRegionIds[r.id]).map((r) => r.id),
+    [regions, effectiveSavedRegionIds]
+  );
+  const unsavedWrongRegionIds = useMemo(
+    () =>
+      regions
+        .filter((r) => isWrongLikeRegion(r) && !effectiveSavedRegionIds[r.id])
+        .map((r) => r.id),
+    [regions, effectiveSavedRegionIds]
+  );
 
   const isLiveAi = !!settings.apiKey.trim() || hasServerKey;
   const activeRegionError = !isWholeMode && activeRegionId ? regionErrors[activeRegionId] || "" : "";
@@ -698,7 +1071,7 @@ export function ScanWorkspace({
   }, [solvedByRegion]);
 
   return (
-    <div className="stack-lg">
+    <div className={`stack-lg ${!imageDataUrl ? "gpt-scan-root-empty" : ""}`}>
       <input
         ref={fileInputRef}
         type="file"
@@ -724,157 +1097,224 @@ export function ScanWorkspace({
       />
 
       {!imageDataUrl ? (
-        /* 未上传图片态：苹果原生 Large Title + 分层拍摄卡 + Inset Grouped 偏好设置 */
-        <div className="stack-lg">
-          <div className="ios-large-title-bar">
-            <div>
-              <h1 className="ios-large-title">拍题搜题</h1>
-              <p className="ios-large-subtitle">
-                整页按大题切块 · 点题号秒看解析
-                {isLiveAi ? ` · ${settings.visionModel}` : " · 支持样卷试玩"}
-              </p>
-            </div>
+        /* ChatGPT iOS 26 极简首屏空态：大留白 + 3 行无框快捷项 + 底部液态玻璃输入胶囊与 + 菜单 */
+        <section
+          className="gpt-home-stage"
+          onDragOver={(e) => e.preventDefault()}
+          onDrop={(e) => {
+            e.preventDefault();
+            const f = e.dataTransfer.files?.[0];
+            if (f) void handleFile(f);
+          }}
+        >
+          <div className="gpt-home-void">
+            <h1 className="gpt-home-greeting">今天攻克哪一道题？</h1>
+            <p className="gpt-home-sub">
+              拍整页试卷自动框题 · 粘贴截图或直接提问
+              {solveMode === "deep" ? " · 已开启深度推理" : isLiveAi ? "" : " · 支持样卷试玩"}
+            </p>
           </div>
 
-          <section
-            className="ios-camera-card"
-            onDragOver={(e) => e.preventDefault()}
-            onDrop={(e) => {
-              e.preventDefault();
-              const f = e.dataTransfer.files?.[0];
-              if (f) void handleFile(f);
-            }}
-          >
-            <div className="ios-camera-glyph">
-              <Camera size={30} />
-            </div>
-            <div>
-              <h2>拍整页作业或试卷</h2>
-              <p>上传后自动识别每道完整大题，也可在桌面直接按 Ctrl + V 粘贴截图</p>
-            </div>
-            <div className="ios-camera-actions">
+          <div className="gpt-home-bottom">
+            {/* 1:1 复刻图 1：紧贴输入栏上方的 3 行无框极简快捷项 */}
+            <div className="gpt-quick-rows" aria-label="快捷入口">
               <button
                 type="button"
-                className="btn-primary wide"
+                className="gpt-quick-row"
                 onClick={() => cameraInputRef.current?.click()}
               >
-                <Camera size={18} />
-                拍照识题
+                <Camera size={19} />
+                <span>拍整页试卷并自动切题</span>
               </button>
+
               <button
                 type="button"
-                className="btn-secondary wide"
-                onClick={() => fileInputRef.current?.click()}
+                className="gpt-quick-row"
+                onClick={() => {
+                  if (dueCount > 0 && onOpenTodayReview) {
+                    onOpenTodayReview();
+                  } else if (onOpenMistakes) {
+                    onOpenMistakes();
+                  }
+                }}
               >
-                <ImageIcon size={18} />
-                从相册选取
+                <Flame size={19} />
+                <span>
+                  {dueCount > 0
+                    ? `复盘今日到期错题（${dueCount} 道）`
+                    : "打开错题本与 A4 重做卷"}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                className="gpt-quick-row"
+                onClick={loadDemoImage}
+              >
+                <ImageIcon size={19} />
+                <span>试看高一物理演示样卷</span>
               </button>
             </div>
-            <button type="button" className="btn-text" onClick={loadDemoImage}>
-              <Sparkles size={15} />
-              加载高一物理样卷试玩
-            </button>
-          </section>
 
-          <div className="ios-section-header">解题模式（省钱控制）</div>
-          <div className="ios-group">
-            <button
-              type="button"
-              className="ios-row ios-row-btn"
-              onClick={() => setSolveMode("fast")}
-            >
-              <div className="ios-row-main">
-                <span className="ios-row-title">省钱极速模式（默认推荐）</span>
-                <span className="ios-row-subtitle">
-                  仅发单题裁剪图、关闭长思考链，大幅省 Token；遇难题可单题一键升级重解
-                </span>
-              </div>
-              {solveMode === "fast" && (
-                <span className="ios-row-trailing" style={{ color: "var(--brand)" }}>
-                  <Check size={18} />
-                </span>
-              )}
-            </button>
-            <button
-              type="button"
-              className="ios-row ios-row-btn"
-              onClick={() => setSolveMode("deep")}
-            >
-              <div className="ios-row-main">
-                <span className="ios-row-title">深度推理模式</span>
-                <span className="ios-row-subtitle">
-                  开启长思考链与高分辨率识图，准确率更高但 Token 消耗明显增加
-                </span>
-              </div>
-              {solveMode === "deep" && (
-                <span className="ios-row-trailing" style={{ color: "var(--brand)" }}>
-                  <Check size={18} />
-                </span>
-              )}
-            </button>
-          </div>
+            {/* 底部悬浮液态玻璃全能输入胶囊 + 图 3 同款大圆角烟熏玻璃 + 菜单 */}
+            <div className="gpt-composer-wrap">
+              {showPlusMenu && (
+                <>
+                  <div
+                    className="gpt-popover-backdrop"
+                    onClick={() => setShowPlusMenu(false)}
+                  />
+                  <div className="gpt-plus-menu" role="menu" aria-label="拍题与推理模式菜单">
+                    <button
+                      type="button"
+                      className="gpt-plus-row"
+                      role="menuitem"
+                      onClick={() => {
+                        setShowPlusMenu(false);
+                        cameraInputRef.current?.click();
+                      }}
+                    >
+                      <span className="gpt-plus-icon">
+                        <Camera size={18} />
+                      </span>
+                      <span>拍照识题</span>
+                    </button>
 
-          <div className="ios-section-header">笔迹颜色约定</div>
-          <div className="ios-group">
-            {(Object.keys(PEN_CONVENTION_LABEL) as PenConvention[]).map((k) => {
-              const selected = penConvention === k;
-              return (
-                <button
-                  key={k}
-                  type="button"
-                  className="ios-row ios-row-btn"
-                  onClick={() => setPenConvention(k)}
-                >
-                  <div className="ios-row-main">
-                    <span className="ios-row-title">{PEN_CONVENTION_LABEL[k]}</span>
+                    <button
+                      type="button"
+                      className="gpt-plus-row"
+                      role="menuitem"
+                      onClick={() => {
+                        setShowPlusMenu(false);
+                        fileInputRef.current?.click();
+                      }}
+                    >
+                      <span className="gpt-plus-icon">
+                        <ImageIcon size={18} />
+                      </span>
+                      <span>相册照片</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      className="gpt-plus-row"
+                      role="menuitem"
+                      onClick={() => {
+                        setShowPlusMenu(false);
+                        loadDemoImage();
+                      }}
+                    >
+                      <span className="gpt-plus-icon">
+                        <FileText size={18} />
+                      </span>
+                      <span>演示样卷</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      className="gpt-plus-row"
+                      role="menuitem"
+                      onClick={() => {
+                        setShowPlusMenu(false);
+                        onQuickAskText?.(quickPrompt.trim(), "step_by_step");
+                        setQuickPrompt("");
+                      }}
+                    >
+                      <span className="gpt-plus-icon">
+                        <Compass size={18} />
+                      </span>
+                      <span>一步一步教</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      className={`gpt-plus-row ${solveMode === "deep" ? "active" : ""}`}
+                      role="menuitem"
+                      onClick={() => {
+                        const next = solveMode === "deep" ? "fast" : "deep";
+                        setSolveMode(next);
+                        setShowPlusMenu(false);
+                        onNotify(
+                          next === "deep"
+                            ? "已开启「深度推理」模式（压轴题推荐）"
+                            : "已切回「标准极速」模式"
+                        );
+                      }}
+                    >
+                      <span className="gpt-plus-icon">
+                        <Brain size={18} />
+                      </span>
+                      <span>
+                        {solveMode === "deep" ? "深度推理（已开启）" : "深度推理"}
+                      </span>
+                    </button>
                   </div>
-                  {selected && (
-                    <span className="ios-row-trailing" style={{ color: "var(--brand)" }}>
-                      <Check size={18} />
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
+                </>
+              )}
 
-          {scanHistory.length > 0 && (
-            <>
-              <div className="ios-section-header">
-                最近搜题历史（自动保存 · 共 {scanHistory.length} 条）
+              <div className="gpt-composer">
+                <button
+                  type="button"
+                  className={`gpt-composer-plus ${showPlusMenu ? "open" : ""}`}
+                  title="拍照、相册与深度推理"
+                  aria-label="展开拍照与推理菜单"
+                  onClick={() => setShowPlusMenu((v) => !v)}
+                >
+                  <Plus size={21} />
+                </button>
+
+                <input
+                  type="text"
+                  enterKeyHint="send"
+                  className="gpt-composer-input"
+                  value={quickPrompt}
+                  onFocus={() => window.dispatchEvent(new Event("studyhub-viewport-sync"))}
+                  onBlur={() => window.dispatchEvent(new Event("studyhub-viewport-sync"))}
+                  onChange={(e) => setQuickPrompt(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && quickPrompt.trim()) {
+                      e.preventDefault();
+                      onQuickAskText?.(quickPrompt.trim(), "step_by_step");
+                      setQuickPrompt("");
+                    }
+                  }}
+                  placeholder={
+                    solveMode === "deep"
+                      ? "深度推理中 · 拍题或询问 AI 导师"
+                      : "拍题或询问 AI 导师"
+                  }
+                />
+
+                <button
+                  type="button"
+                  className="gpt-composer-cam"
+                  title="从相册选取试卷图片"
+                  aria-label="从相册选取试卷图片"
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  <ImageIcon size={19} />
+                </button>
+
+                <button
+                  type="button"
+                  className="gpt-composer-primary"
+                  title={quickPrompt.trim() ? "发送提问给 AI 导师" : "拍照识题"}
+                  aria-label={quickPrompt.trim() ? "发送提问" : "拍照识题"}
+                  onClick={() => {
+                    if (quickPrompt.trim()) {
+                      onQuickAskText?.(quickPrompt.trim(), "step_by_step");
+                      setQuickPrompt("");
+                    } else {
+                      cameraInputRef.current?.click();
+                    }
+                  }}
+                >
+                  {quickPrompt.trim() ? <ArrowUp size={18} /> : <Camera size={18} />}
+                </button>
               </div>
-              <div className="ios-group">
-                {scanHistory.slice(0, 12).map((h) => (
-                  <button
-                    key={h.id}
-                    type="button"
-                    className="ios-row ios-row-btn"
-                    onClick={() => setActiveHistoryItem(h)}
-                  >
-                    <div className="ios-row-main" style={{ minWidth: 0 }}>
-                      <span className="ios-row-title">
-                        [{h.subject}] {h.topic}
-                      </span>
-                      <span
-                        className="ios-row-subtitle"
-                        style={{
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                          whiteSpace: "nowrap",
-                        }}
-                      >
-                        {h.stem.replace(/\$+/g, "").slice(0, 48)}
-                      </span>
-                    </div>
-                    <span className="ios-row-trailing" style={{ fontSize: 12, color: "var(--ink-muted)" }}>
-                      {h.savedToMistake ? "已收错题" : new Date(h.createdAt).toLocaleDateString("zh-CN")}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </>
-          )}
-        </div>
+            </div>
+          </div>
+        </section>
       ) : (
         /* 作业帮沉浸式工作区 */
         <div className="zyb-workspace">
@@ -887,14 +1327,40 @@ export function ScanWorkspace({
               detecting={detecting}
               solvingId={solvingId}
               solvedIds={solvedIdsMap}
-              savedIds={savedRegionIds}
-              onModeChange={setInteractionMode}
+              savedIds={effectiveSavedRegionIds}
+              rotationDeg={rotationDeg}
+              onModeChange={(nextMode) => {
+                setInteractionMode(nextMode);
+                // 点击「完成框题」退出画框模式时，若有已微调但尚未刷新的题框，立即按新框自动重解
+                if (nextMode === "pick") {
+                  const dirtyTarget =
+                    (activeRegion && dirtyRegionIds[activeRegion.id] ? activeRegion : null) ||
+                    regions.find((r) => dirtyRegionIds[r.id]);
+                  if (dirtyTarget && solvingId !== dirtyTarget.id) {
+                    const cleaned: DetectedQuestionRegion = {
+                      ...dirtyTarget,
+                      ocrText: undefined,
+                    };
+                    setSolvedByRegion((prev) => {
+                      if (!prev[dirtyTarget.id]) return prev;
+                      const next = { ...prev };
+                      delete next[dirtyTarget.id];
+                      return next;
+                    });
+                    void solveSingleRegion(cleaned, undefined, true);
+                  }
+                }
+              }}
               onSelectRegion={(reg) => void solveSingleRegion(reg)}
               onAddManualRegion={handleAddManualRegion}
               onUpdateRegionBox={(id, bbox) => {
-                setRegions((prev) => prev.map((r) => (r.id === id ? { ...r, bbox } : r)));
+                // 拖动或缩放选框时立刻清空旧框残留的 ocrText，防止重解时旧文字干扰新框题目
+                setRegions((prev) =>
+                  prev.map((r) => (r.id === id ? { ...r, bbox, ocrText: undefined } : r))
+                );
                 setDirtyRegionIds((prev) => ({ ...prev, [id]: true }));
               }}
+              onFinishEditRegion={handleFinishEditRegion}
               onDeleteRegion={(id) => {
                 setRegions((prev) => prev.filter((r) => r.id !== id));
                 setSelectedRegionIds((prev) => prev.filter((x) => x !== id));
@@ -908,9 +1374,10 @@ export function ScanWorkspace({
               }}
               onRotate={() => void handleRotateImage()}
               onBack={() => {
+                setOriginImageDataUrl("");
                 setImageDataUrl("");
                 setImageMeta("");
-                resetAllResults();
+                resetAllResults(true);
               }}
               onUseOriginal={() => void runWholePageScan()}
             />
@@ -967,10 +1434,28 @@ export function ScanWorkspace({
                   <button
                     type="button"
                     className={`zyb-batch-toggle ${showBatchDrawer ? "active" : ""}`}
-                    onClick={() => setShowBatchDrawer((v) => !v)}
+                    onClick={() => {
+                      setShowBatchDrawer((prev) => {
+                        const nextOpen = !prev;
+                        if (nextOpen) {
+                          // 打开批量收错题时默认仅勾选未收录的题目，排除已收录题
+                          setSelectedRegionIds((cur) => {
+                            const keptUnsaved = cur.filter((id) => !effectiveSavedRegionIds[id]);
+                            if (keptUnsaved.length > 0) return keptUnsaved;
+                            return unsavedWrongRegionIds.length > 0
+                              ? unsavedWrongRegionIds
+                              : unsavedRegionIds;
+                          });
+                        }
+                        return nextOpen;
+                      });
+                    }}
                   >
                     <Layers size={14} />
-                    <span>批量收错题 ({selectedRegionIds.length})</span>
+                    <span>
+                      批量收错题 (
+                      {selectedRegionIds.filter((id) => !effectiveSavedRegionIds[id]).length})
+                    </span>
                   </button>
                 )}
               </div>
@@ -986,20 +1471,20 @@ export function ScanWorkspace({
                       className="btn-secondary sm"
                       onClick={() =>
                         setSelectedRegionIds(
-                          wrongRegions.length > 0
-                            ? wrongRegions.map((r) => r.id)
-                            : regions.map((r) => r.id)
+                          unsavedWrongRegionIds.length > 0
+                            ? unsavedWrongRegionIds
+                            : unsavedRegionIds
                         )
                       }
                     >
-                      仅错题 ({wrongRegions.length})
+                      仅错题 ({unsavedWrongRegionIds.length})
                     </button>
                     <button
                       type="button"
                       className="btn-secondary sm"
-                      onClick={() => setSelectedRegionIds(regions.map((r) => r.id))}
+                      onClick={() => setSelectedRegionIds(unsavedRegionIds)}
                     >
-                      全选 ({regions.length})
+                      全选未收录 ({unsavedRegionIds.length})
                     </button>
                     <button
                       type="button"
@@ -1012,28 +1497,41 @@ export function ScanWorkspace({
                   <button
                     type="button"
                     className="btn-primary sm"
-                    disabled={selectedRegionIds.length === 0 || !!solvingId}
+                    disabled={
+                      selectedRegionIds.filter((id) => !effectiveSavedRegionIds[id]).length === 0 ||
+                      !!solvingId
+                    }
                     onClick={() => void batchSolveAndSaveSelectedRegions()}
                   >
                     {batchProgress ? <LoaderCircle size={14} className="spin" /> : <CheckCircle2 size={14} />}
-                    {batchProgress || `一键收录已选 ${selectedRegionIds.length} 题`}
+                    {batchProgress ||
+                      `一键收录已选 ${
+                        selectedRegionIds.filter((id) => !effectiveSavedRegionIds[id]).length
+                      } 题`}
                   </button>
                 </div>
 
                 <div className="capsule-strip">
                   {regions.map((r, idx) => {
-                    const checked = selectedRegionIds.includes(r.id);
+                    const alreadySaved = Boolean(effectiveSavedRegionIds[r.id]);
+                    const checked = !alreadySaved && selectedRegionIds.includes(r.id);
                     return (
                       <button
                         key={r.id}
                         type="button"
+                        disabled={alreadySaved}
                         className={`num-capsule ${checked ? "checked" : ""} ${
-                          isWrongLikeRegion(r) ? "wrong-hint" : ""
-                        }`}
+                          alreadySaved ? "saved" : ""
+                        } ${!alreadySaved && isWrongLikeRegion(r) ? "wrong-hint" : ""}`}
                         onClick={() => toggleRegionSelected(r.id)}
+                        title={alreadySaved ? "该题已收录进错题本" : `选择第 ${idx + 1} 题`}
                       >
                         <span>第 {idx + 1} 题</span>
-                        {checked && <Check size={13} />}
+                        {alreadySaved ? (
+                          <span className="num-capsule-saved-tag">已收录</span>
+                        ) : checked ? (
+                          <Check size={13} />
+                        ) : null}
                       </button>
                     );
                   })}
@@ -1080,6 +1578,53 @@ export function ScanWorkspace({
               >
                 <MoreHorizontal size={18} />
               </button>
+            </div>
+
+            {/* 常驻极速 / 深度切换条：解析前、解析后、切任意题号均可随时切换 */}
+            <div className="zyb-mode-strip">
+              <div className="zyb-mode-pills" role="group" aria-label="切换解题模式">
+                <button
+                  type="button"
+                  className={solveMode === "fast" ? "active" : ""}
+                  onClick={() => setSolveMode("fast")}
+                >
+                  <Zap size={12} />
+                  极速验算
+                </button>
+                <button
+                  type="button"
+                  className={solveMode === "deep" ? "active" : ""}
+                  onClick={() => setSolveMode("deep")}
+                >
+                  <Sparkles size={12} />
+                  深度推理
+                </button>
+              </div>
+              {activeRegion &&
+              !isWholeMode &&
+              currentCandidate &&
+              !solvingId &&
+              currentCandidate.solveModeUsed &&
+              currentCandidate.solveModeUsed !== solveMode ? (
+                <button
+                  type="button"
+                  className="btn-primary tiny"
+                  onClick={() =>
+                    void solveSingleRegion(activeRegion, undefined, true, {
+                      mode: solveMode,
+                      includeContext: solveMode === "deep",
+                    })
+                  }
+                >
+                  {solveMode === "deep" ? "用深度重解本题" : "用极速重解本题"}
+                </button>
+              ) : (
+                <span className="zyb-mode-hint">
+                  {solveMode === "deep"
+                    ? "高清原图 + 深度推演（压轴题推荐）"
+                    : "轻量思考验算 · 稳准省钱"}
+                </span>
+              )}
             </div>
 
             {visibleError && (
@@ -1138,16 +1683,22 @@ export function ScanWorkspace({
             )}
 
             <div className="zyb-sheet-body">
-              {detecting || wholeScanning || (solvingId && !currentCandidate) ? (
+              {detecting || wholeScanning || Boolean(solvingId && solvingId === activeRegionId) ? (
                 <div className="zyb-loading-box">
                   <LoaderCircle size={24} className="spin" />
                   <p>
                     {detecting
                       ? "正在识别整页试卷题目轮廓…"
-                      : wholeScanning
-                        ? "正在使用整图高精度识卷…"
-                        : "正在为当前选中题目生成规范解析…"}
+                      : solveProgressText ||
+                        (wholeScanning
+                          ? "正在使用整图高精度识卷…"
+                          : "正在为当前选中题目生成规范解析…")}
                   </p>
+                  {!detecting && (
+                    <span className="zyb-loading-sub">
+                      已锁定确定性验算参数，确保解析严谨稳定
+                    </span>
+                  )}
                 </div>
               ) : !currentCandidate ? (
                 <div className="empty-box" style={{ padding: "24px 12px" }}>
@@ -1175,7 +1726,7 @@ export function ScanWorkspace({
                         }
                       >
                         <Zap size={15} />
-                        {solveMode === "deep" ? "深度解析本题" : "省钱极速解析本题"}
+                        {solveMode === "deep" ? "深度解析本题" : "极速解析本题"}
                       </button>
                       <button
                         type="button"
@@ -1262,52 +1813,84 @@ export function ScanWorkspace({
                         </div>
                       </div>
 
-                      {!isWholeMode && activeRegionId && (
-                        <div className="grid-2">
-                          <label className="field">
-                            <span>微调学科</span>
-                            <select
-                              value={currentCandidate.subject}
-                              onChange={(e) =>
+                      <div className="grid-2">
+                        <label className="field">
+                          <span>微调学科</span>
+                          <select
+                            value={currentCandidate.subject}
+                            onChange={(e) => {
+                              const nextSubject = e.target.value as Subject;
+                              if (isWholeMode) {
+                                setWholePageCandidates((prev) =>
+                                  prev.map((item, i) =>
+                                    i === activeWholeIdx
+                                      ? { ...item, subject: nextSubject }
+                                      : item
+                                  )
+                                );
+                              } else if (activeRegionId) {
                                 setSolvedByRegion((prev) => ({
                                   ...prev,
                                   [activeRegionId]: {
                                     ...currentCandidate,
-                                    subject: e.target.value as Subject,
+                                    subject: nextSubject,
                                   },
-                                }))
+                                }));
                               }
-                            >
-                              {SUBJECTS.map((s) => (
-                                <option key={s} value={s}>
-                                  {s}
-                                </option>
-                              ))}
-                            </select>
-                          </label>
-                          <label className="field">
-                            <span>微调精细错因</span>
-                            <select
-                              value={currentCandidate.errorType}
-                              onChange={(e) =>
+                              const synced = onSyncMistakeByStem?.(currentCandidate.stem, {
+                                subject: nextSubject,
+                              });
+                              if (synced) {
+                                onNotify(`已同步更新错题本中的学科为「${nextSubject}」`);
+                              }
+                            }}
+                          >
+                            {SUBJECTS.map((s) => (
+                              <option key={s} value={s}>
+                                {s}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <label className="field">
+                          <span>微调精细错因</span>
+                          <select
+                            value={currentCandidate.errorType}
+                            onChange={(e) => {
+                              const nextErrorType = e.target.value as ErrorType;
+                              if (isWholeMode) {
+                                setWholePageCandidates((prev) =>
+                                  prev.map((item, i) =>
+                                    i === activeWholeIdx
+                                      ? { ...item, errorType: nextErrorType }
+                                      : item
+                                  )
+                                );
+                              } else if (activeRegionId) {
                                 setSolvedByRegion((prev) => ({
                                   ...prev,
                                   [activeRegionId]: {
                                     ...currentCandidate,
-                                    errorType: e.target.value as ErrorType,
+                                    errorType: nextErrorType,
                                   },
-                                }))
+                                }));
                               }
-                            >
-                              {getOrderedErrorTypes(currentCandidate.subject).map((t) => (
-                                <option key={t} value={t}>
-                                  {t}
-                                </option>
-                              ))}
-                            </select>
-                          </label>
-                        </div>
-                      )}
+                              const synced = onSyncMistakeByStem?.(currentCandidate.stem, {
+                                errorType: nextErrorType,
+                              });
+                              if (synced) {
+                                onNotify(`已同步更新错题本中的错因分类为「${nextErrorType}」`);
+                              }
+                            }}
+                          >
+                            {getOrderedErrorTypes(currentCandidate.subject).map((t) => (
+                              <option key={t} value={t}>
+                                {t}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      </div>
                     </div>
                   )}
 
@@ -1315,7 +1898,7 @@ export function ScanWorkspace({
                     <div className="stack-md">
                       <div className="alert ok">
                         <strong>先不剧透完整答案：</strong>
-                        你在这道题上的卡点是「{currentCandidate.errorReason}」。点击下方按钮带原题图进入 DeepSeek 引导对话，一步一步自己推出来！
+                        你在这道题上的卡点是「{currentCandidate.errorReason}」。点击下方按钮带原题图进入 AI 导师引导对话，一步一步自己推出来！
                       </div>
                       <div className="rendered-stem">
                         <MathMarkdown content={currentCandidate.stem} />
@@ -1350,7 +1933,7 @@ export function ScanWorkspace({
                       }
                     >
                       <Zap size={15} />
-                      DeepSeek 图解追问
+                      AI 图解追问
                     </button>
                     {!isWholeMode && activeRegion && (
                       <>
@@ -1433,13 +2016,13 @@ export function ScanWorkspace({
             </div>
 
             <label className="field">
-              <span>默认解题模式（控制 API 消耗）</span>
+              <span>默认解题模式</span>
               <select
                 value={solveMode}
                 onChange={(e) => setSolveMode(e.target.value as "fast" | "deep")}
               >
-                <option value="fast">省钱极速模式（单图 + 关闭长思考，推荐）</option>
-                <option value="deep">深度推理模式（高分辨率 + 思考链，耗费较高）</option>
+                <option value="fast">标准极速模式（快速响应，推荐）</option>
+                <option value="deep">深度推理模式（高清识图 + 深度推演，适合压轴题）</option>
               </select>
             </label>
 
@@ -1447,7 +2030,11 @@ export function ScanWorkspace({
               <span>笔迹颜色约定</span>
               <select
                 value={penConvention}
-                onChange={(e) => setPenConvention(e.target.value as PenConvention)}
+                onChange={(e) => {
+                  const next = e.target.value as PenConvention;
+                  setPenConvention(next);
+                  onUpdatePenConvention?.(next);
+                }}
               >
                 {(Object.keys(PEN_CONVENTION_LABEL) as PenConvention[]).map((key) => (
                   <option key={key} value={key}>
@@ -1536,7 +2123,7 @@ export function ScanWorkspace({
         </div>
       )}
 
-      {/* 搜题历史列表弹窗 */}
+      {/* 独立搜题历史弹窗 */}
       {showHistoryModal && (
         <div
           className="modal-mask"
@@ -1544,12 +2131,14 @@ export function ScanWorkspace({
             if (e.target === e.currentTarget) setShowHistoryModal(false);
           }}
         >
-          <div className="modal-card">
+          <div className="modal-card wide">
             <div className="ios-sheet-handle" aria-hidden="true" />
             <div className="modal-head">
               <div>
-                <h2>最近搜题历史</h2>
-                <p className="meta-muted">每次解析都会自动保存，共 {scanHistory.length} 条</p>
+                <h2>搜题历史</h2>
+                <p className="meta-muted">
+                  每次拍照解析都会自动归档保存，当前共 {scanHistory.length} 条记录
+                </p>
               </div>
               <button
                 type="button"
@@ -1560,38 +2149,81 @@ export function ScanWorkspace({
                 <X size={20} />
               </button>
             </div>
-            <div className="ios-group" style={{ maxHeight: "60vh", overflowY: "auto" }}>
-              {scanHistory.map((h) => (
-                <button
-                  key={h.id}
-                  type="button"
-                  className="ios-row ios-row-btn"
-                  onClick={() => {
-                    setShowHistoryModal(false);
-                    setActiveHistoryItem(h);
-                  }}
-                >
-                  <div className="ios-row-main" style={{ minWidth: 0 }}>
-                    <span className="ios-row-title">
-                      [{h.subject}] {h.topic}
-                    </span>
-                    <span
-                      className="ios-row-subtitle"
-                      style={{
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
-                        whiteSpace: "nowrap",
-                      }}
-                    >
-                      {h.stem.replace(/\$+/g, "").slice(0, 50)}
-                    </span>
-                  </div>
-                  <span className="ios-row-trailing" style={{ fontSize: 12, color: "var(--ink-muted)" }}>
-                    {h.savedToMistake ? "已收错题" : new Date(h.createdAt).toLocaleDateString("zh-CN")}
-                  </span>
-                </button>
-              ))}
-            </div>
+
+            {scanHistory.length === 0 ? (
+              <div className="empty-state" style={{ padding: "36px 16px" }}>
+                <Clock size={30} style={{ opacity: 0.45, marginBottom: 8 }} />
+                <p>暂无搜题历史记录</p>
+                <span className="meta-muted">拍照解析作业或试卷后，题目与解答会自动保存在这里</span>
+              </div>
+            ) : (
+              <>
+                {(() => {
+                  const subjectsInHistory = Array.from(new Set(scanHistory.map((h) => h.subject)));
+                  const filteredHistory =
+                    historySubjectFilter === "全部"
+                      ? scanHistory
+                      : scanHistory.filter((h) => h.subject === historySubjectFilter);
+                  return (
+                    <>
+                      {subjectsInHistory.length > 1 && (
+                        <div className="row-actions" style={{ flexWrap: "wrap", marginBottom: 8 }}>
+                          {["全部", ...subjectsInHistory].map((subj) => (
+                            <button
+                              key={subj}
+                              type="button"
+                              className={`btn-ghost sm ${
+                                historySubjectFilter === subj ? "active-pill" : ""
+                              }`}
+                              onClick={() => setHistorySubjectFilter(subj)}
+                            >
+                              {subj}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      <div className="ios-group" style={{ maxHeight: "60vh", overflowY: "auto" }}>
+                        {filteredHistory.map((h) => (
+                          <button
+                            key={h.id}
+                            type="button"
+                            className="ios-row ios-row-btn"
+                            onClick={() => {
+                              setShowHistoryModal(false);
+                              setActiveHistoryItem(h);
+                            }}
+                          >
+                            <div className="ios-row-main" style={{ minWidth: 0 }}>
+                              <span className="ios-row-title">
+                                [{h.subject}] {h.topic}
+                              </span>
+                              <span
+                                className="ios-row-subtitle"
+                                style={{
+                                  overflow: "hidden",
+                                  textOverflow: "ellipsis",
+                                  whiteSpace: "nowrap",
+                                }}
+                              >
+                                {latexToReadablePreview(h.stem).slice(0, 64)}
+                              </span>
+                            </div>
+                            <span
+                              className="ios-row-trailing"
+                              style={{ fontSize: 12, color: "var(--ink-muted)" }}
+                            >
+                              {h.savedToMistake
+                                ? "已收错题"
+                                : new Date(h.createdAt).toLocaleDateString("zh-CN")}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    </>
+                  );
+                })()}
+              </>
+            )}
           </div>
         </div>
       )}

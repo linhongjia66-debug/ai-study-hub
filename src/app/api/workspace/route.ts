@@ -4,6 +4,7 @@ import { getSessionFromRequest } from "@/lib/server-auth";
 import {
   assertTeacherBoundToStudent,
   getCloudWorkspace,
+  getUserById,
   saveCloudWorkspace,
 } from "@/lib/server-db";
 import type { StudyWorkspaceData } from "@/types/study";
@@ -15,6 +16,15 @@ const putSchema = z.object({
   practices: z.array(z.unknown()),
   threads: z.array(z.unknown()).default([]),
   scanHistory: z.array(z.unknown()).default([]),
+  studyActivityDates: z.array(z.string()).optional(),
+  parentMessages: z.array(z.unknown()).optional(),
+  englishGradeTrack: z.enum(["middle_school", "high_school"]).optional(),
+  englishErrorMemory: z.array(z.unknown()).optional(),
+  essayReviews: z.array(z.unknown()).optional(),
+  englishAgentMessages: z.array(z.unknown()).optional(),
+  paperAnalyses: z.array(z.unknown()).optional(),
+  studentProfile: z.unknown().optional(),
+  assembledPapers: z.array(z.unknown()).optional(),
   settings: z.record(z.unknown()).optional(),
 });
 
@@ -32,6 +42,10 @@ export async function GET(req: Request) {
   const session = getSessionFromRequest(req);
   if (!session) {
     return NextResponse.json({ error: "未登录" }, { status: 401 });
+  }
+  const actor = await getUserById(session.uid);
+  if (!actor || (actor.status && actor.status !== "active")) {
+    return NextResponse.json({ error: "当前账号未激活或已暂停使用" }, { status: 403 });
   }
 
   const targetStudentId = resolveTargetStudentId(req, session);
@@ -54,6 +68,10 @@ export async function PUT(req: Request) {
   const session = getSessionFromRequest(req);
   if (!session) {
     return NextResponse.json({ error: "未登录" }, { status: 401 });
+  }
+  const actor = await getUserById(session.uid);
+  if (!actor || (actor.status && actor.status !== "active")) {
+    return NextResponse.json({ error: "当前账号未激活或已暂停使用" }, { status: 403 });
   }
 
   const targetStudentId = resolveTargetStudentId(req, session);

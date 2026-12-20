@@ -186,13 +186,20 @@ export function getSessionFromRequest(req: Request): SessionPayload | null {
   return null;
 }
 
-export function buildSessionCookieHeader(token: string): string {
+export function isHttpsRequest(req?: Request): boolean {
+  if (!req) return process.env.NODE_ENV === "production";
+  const forwarded = (req.headers.get("x-forwarded-proto") || "").split(",")[0]?.trim().toLowerCase();
+  if (forwarded) return forwarded === "https";
+  return req.url.toLowerCase().startsWith("https://");
+}
+
+export function buildSessionCookieHeader(token: string, req?: Request): string {
   const maxAge = Math.floor(SESSION_TTL_MS / 1000);
-  const secure = process.env.NODE_ENV === "production" ? "; Secure" : "";
+  const secure = isHttpsRequest(req) ? "; Secure" : "";
   return `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure}`;
 }
 
-export function buildClearCookieHeader(): string {
-  const secure = process.env.NODE_ENV === "production" ? "; Secure" : "";
+export function buildClearCookieHeader(req?: Request): string {
+  const secure = isHttpsRequest(req) ? "; Secure" : "";
   return `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secure}`;
 }

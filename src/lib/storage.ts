@@ -41,6 +41,17 @@ export async function loadWorkspace(): Promise<StudyWorkspaceData> {
         practices: Array.isArray(saved.practices) ? saved.practices : [],
         threads: Array.isArray(saved.threads) ? saved.threads : [],
         scanHistory: Array.isArray(saved.scanHistory) ? saved.scanHistory : [],
+        studyActivityDates: Array.isArray(saved.studyActivityDates) ? saved.studyActivityDates : [],
+        parentMessages: Array.isArray(saved.parentMessages) ? saved.parentMessages : [],
+        englishGradeTrack: saved.englishGradeTrack || "high_school",
+        englishErrorMemory: Array.isArray(saved.englishErrorMemory) ? saved.englishErrorMemory : [],
+        essayReviews: Array.isArray(saved.essayReviews) ? saved.essayReviews : [],
+        englishAgentMessages: Array.isArray(saved.englishAgentMessages)
+          ? saved.englishAgentMessages
+          : [],
+        paperAnalyses: Array.isArray(saved.paperAnalyses) ? saved.paperAnalyses : [],
+        studentProfile: saved.studentProfile,
+        assembledPapers: Array.isArray(saved.assembledPapers) ? saved.assembledPapers : [],
         settings: { ...DEFAULT_SETTINGS, ...(saved.settings || {}) },
       };
     }
@@ -78,11 +89,22 @@ export function exportWorkspaceJson(data: StudyWorkspaceData): string {
   // 导出备份时默认剥离 apiKey，避免误发给他人泄露密钥
   const safePayload = {
     exportedAt: new Date().toISOString(),
-    version: 1,
+    version: 2,
     mistakes: data.mistakes,
     practices: data.practices,
     threads: data.threads,
     scanHistory: Array.isArray(data.scanHistory) ? data.scanHistory : [],
+    studyActivityDates: Array.isArray(data.studyActivityDates) ? data.studyActivityDates : [],
+    parentMessages: Array.isArray(data.parentMessages) ? data.parentMessages : [],
+    englishGradeTrack: data.englishGradeTrack || "high_school",
+    englishErrorMemory: Array.isArray(data.englishErrorMemory) ? data.englishErrorMemory : [],
+    essayReviews: Array.isArray(data.essayReviews) ? data.essayReviews : [],
+    englishAgentMessages: Array.isArray(data.englishAgentMessages)
+      ? data.englishAgentMessages
+      : [],
+    paperAnalyses: Array.isArray(data.paperAnalyses) ? data.paperAnalyses : [],
+    studentProfile: data.studentProfile,
+    assembledPapers: Array.isArray(data.assembledPapers) ? data.assembledPapers : [],
     settings: {
       ...data.settings,
       apiKey: "",
@@ -104,6 +126,17 @@ export function parseImportedWorkspace(
     practices: Array.isArray(parsed.practices) ? parsed.practices : [],
     threads: Array.isArray(parsed.threads) ? parsed.threads : [],
     scanHistory: Array.isArray(parsed.scanHistory) ? parsed.scanHistory : [],
+    studyActivityDates: Array.isArray(parsed.studyActivityDates) ? parsed.studyActivityDates : [],
+    parentMessages: Array.isArray(parsed.parentMessages) ? parsed.parentMessages : [],
+    englishGradeTrack: parsed.englishGradeTrack || "high_school",
+    englishErrorMemory: Array.isArray(parsed.englishErrorMemory) ? parsed.englishErrorMemory : [],
+    essayReviews: Array.isArray(parsed.essayReviews) ? parsed.essayReviews : [],
+    englishAgentMessages: Array.isArray(parsed.englishAgentMessages)
+      ? parsed.englishAgentMessages
+      : [],
+    paperAnalyses: Array.isArray(parsed.paperAnalyses) ? parsed.paperAnalyses : [],
+    studentProfile: parsed.studentProfile,
+    assembledPapers: Array.isArray(parsed.assembledPapers) ? parsed.assembledPapers : [],
     settings: {
       ...DEFAULT_SETTINGS,
       ...(parsed.settings || {}),

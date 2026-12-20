@@ -44,6 +44,7 @@ export function AuthGateModal({
   const [username, setUsername] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [password, setPassword] = useState("");
+  const [registerInviteCode, setRegisterInviteCode] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [authError, setAuthError] = useState("");
 
@@ -64,7 +65,13 @@ export function AuthGateModal({
       const payload =
         authTab === "login"
           ? { username, password, expectedRole: role }
-          : { username, displayName: displayName || username, password, role };
+          : {
+              username,
+              displayName: displayName || username,
+              password,
+              role,
+              inviteCode: registerInviteCode.trim().toUpperCase(),
+            };
       const res = await fetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -73,6 +80,7 @@ export function AuthGateModal({
       const json = (await res.json()) as {
         user?: AuthUser;
         peers?: BoundPeer[];
+        autoBoundTeacherName?: string;
         error?: string;
       };
       if (!res.ok || !json.user) {
@@ -82,7 +90,9 @@ export function AuthGateModal({
       onNotify(
         authTab === "login"
           ? `欢迎回来，${json.user.displayName}！已开启实时同步。`
-          : `注册成功！你的专属邀请码为 ${json.user.inviteCode}。`
+          : json.autoBoundTeacherName
+            ? `注册成功并已自动绑定 ${json.autoBoundTeacherName}！你的专属码为 ${json.user.inviteCode}。`
+            : `注册成功！你的专属邀请码为 ${json.user.inviteCode}。`
       );
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : "请求失败");
@@ -209,9 +219,27 @@ export function AuthGateModal({
                   setAuthError("");
                 }}
               >
-                10 秒注册{roleLabel}账号
+                凭邀请码注册{roleLabel}
               </button>
             </div>
+
+            {authTab === "register" && (
+              <label className="field">
+                <span>
+                  {role === "teacher" ? "教师邀请码（必填）" : "受邀注册码（学生码或老师码 T-开头）"}
+                </span>
+                <input
+                  required
+                  value={registerInviteCode}
+                  onChange={(e) => setRegisterInviteCode(e.target.value.toUpperCase())}
+                  placeholder={
+                    role === "teacher"
+                      ? "输入管理员发放的教师邀请码"
+                      : "输入学生邀请码，或老师专属码（如 T-XXXXXX）"
+                  }
+                />
+              </label>
+            )}
 
             <label className="field">
               <span>登录账号（字母 / 数字 / 中文均可）</span>

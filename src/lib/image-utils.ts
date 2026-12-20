@@ -99,39 +99,71 @@ export async function cropImageDataUrl(
   return canvas.toDataURL("image/jpeg", quality);
 }
 
+export type RotationDeg = 0 | 90 | 180 | 270;
+
+export function normalizeRotationDeg(deg: number): RotationDeg {
+  const mod = ((Math.round(deg) % 360) + 360) % 360;
+  if (mod === 90 || mod === 180 || mod === 270) return mod;
+  return 0;
+}
+
+export function getNextRotationDeg(current: RotationDeg, delta: 90 | -90 = 90): RotationDeg {
+  return normalizeRotationDeg(current + delta);
+}
+
 /**
- * 旋转拍摄歪斜的作业或试卷图片
+ * 始终基于原始上传图片进行单次无累积失真旋转（0° 直接无损返回原图）
  */
-export async function rotateImageDataUrl(
-  sourceDataUrl: string,
-  degrees: 90 | -90 = 90
+export async function rotateImageFromOrigin(
+  originDataUrl: string,
+  targetDegrees: RotationDeg
 ): Promise<{ dataUrl: string; width: number; height: number; sizeKb: number }> {
-  const img = await loadHtmlImage(sourceDataUrl);
+  const img = await loadHtmlImage(originDataUrl);
+  if (targetDegrees === 0) {
+    return {
+      dataUrl: originDataUrl,
+      width: img.width,
+      height: img.height,
+      sizeKb: Math.round((originDataUrl.length * 3) / 4 / 1024),
+    };
+  }
+
+  const swapAxes = targetDegrees === 90 || targetDegrees === 270;
   const canvas = document.createElement("canvas");
-  canvas.width = img.height;
-  canvas.height = img.width;
+  canvas.width = swapAxes ? img.height : img.width;
+  canvas.height = swapAxes ? img.width : img.height;
   const ctx = canvas.getContext("2d");
   if (!ctx) {
     return {
-      dataUrl: sourceDataUrl,
+      dataUrl: originDataUrl,
       width: img.width,
       height: img.height,
-      sizeKb: Math.round((sourceDataUrl.length * 3) / 4 / 1024),
+      sizeKb: Math.round((originDataUrl.length * 3) / 4 / 1024),
     };
   }
   ctx.fillStyle = "#ffffff";
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.translate(canvas.width / 2, canvas.height / 2);
-  ctx.rotate((degrees * Math.PI) / 180);
+  ctx.rotate((targetDegrees * Math.PI) / 180);
   ctx.drawImage(img, -img.width / 2, -img.height / 2);
 
-  const dataUrl = canvas.toDataURL("image/jpeg", 0.82);
+  const dataUrl = canvas.toDataURL("image/jpeg", 0.9);
   return {
     dataUrl,
     width: canvas.width,
     height: canvas.height,
     sizeKb: Math.round((dataUrl.length * 3) / 4 / 1024),
   };
+}
+
+/**
+ * 旋转拍摄歪斜的作业或试卷图片（兼容旧调用）
+ */
+export async function rotateImageDataUrl(
+  sourceDataUrl: string,
+  degrees: 90 | -90 = 90
+): Promise<{ dataUrl: string; width: number; height: number; sizeKb: number }> {
+  return rotateImageFromOrigin(sourceDataUrl, normalizeRotationDeg(degrees));
 }
 
 /**

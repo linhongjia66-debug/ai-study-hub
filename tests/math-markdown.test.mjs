@@ -2,9 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   evalMathExpr,
+  latexToReadablePreview,
   parseRichSegments,
   renderMathMarkdown,
   sanitizeSvgMarkup,
+  sanitizeTruncatedLatex,
 } from "../src/lib/math-markdown.ts";
 
 test("renderMathMarkdown renders \\[...\\], \\(...\\), $$...$$, $...$, and Markdown tables", () => {
@@ -78,4 +80,46 @@ test("renderMathMarkdown keeps trailing punctuation attached to inline KaTeX for
   assert.ok(html.includes("：</span>"));
   // 带 \sqrt 的长公式不强行包裹 nowrap，改用 word joiner 避免撑破窄屏
   assert.ok(html.includes("\u2060。"));
+});
+
+test("renderMathMarkdown preserves custom start and item values for ordered lists (e.g., 56-65)", () => {
+  const input = [
+    "56. was",
+    "57. rich",
+    "58. to see",
+  ].join("\n");
+  const html = renderMathMarkdown(input);
+  assert.ok(html.includes('<ol class="md-list ordered" start="56">'));
+  assert.ok(html.includes('<li value="56">was</li>'));
+  assert.ok(html.includes('<li value="57">rich</li>'));
+  assert.ok(html.includes('<li value="58">to see</li>'));
+});
+
+test("latexToReadablePreview strips raw LaTeX delimiters and commands into clean single-line text", () => {
+  const s1 = latexToReadablePreview("已知函数 $f(x) = \\ln x + ax + b(x-1)^2$");
+  assert.ok(!s1.includes("\\ln"));
+  assert.ok(!s1.includes("$"));
+  assert.ok(s1.includes("ln x"));
+  assert.ok(s1.includes("(x-1)²"));
+
+  const s2 = latexToReadablePreview("$5\\,\\text{m}$ 和 $\\frac{1}{2}gt^2$");
+  assert.ok(!s2.includes("\\text"));
+  assert.ok(!s2.includes("\\frac"));
+  assert.ok(s2.includes("5 m"));
+  assert.ok(s2.includes("1/2"));
+});
+
+test("sanitizeTruncatedLatex cleans dangling unclosed LaTeX fragments at end of truncated responses", () => {
+  const truncatedInline = "第 (2) 问化简可得 $f'(x)=\\frac{1}{x}+a+2b(x-1";
+  const cleanInline = sanitizeTruncatedLatex(truncatedInline);
+  assert.ok(!cleanInline.includes("\\frac{1}{x}"));
+  assert.ok(cleanInline.endsWith("…"));
+
+  const truncatedBlock = "推导过程：\n$$\n\\int_0^1 (x^2 + ax) dx = ";
+  const cleanBlock = sanitizeTruncatedLatex(truncatedBlock);
+  assert.ok(!cleanBlock.includes("\\int_0^1"));
+  assert.ok(cleanBlock.includes("深度推理重解"));
+
+  const valid = "完整公式 $x^2 + 1 = 0$ 与 $$a + b = c$$";
+  assert.equal(sanitizeTruncatedLatex(valid), valid);
 });

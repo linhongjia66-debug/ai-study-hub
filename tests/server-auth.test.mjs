@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  buildSessionCookieHeader,
   generateInviteCode,
   hashPassword,
   hashPasswordAsync,
@@ -51,4 +52,16 @@ test("generateInviteCode uses role prefix and avoids ambiguous characters", () =
   const tCode = generateInviteCode("teacher");
   assert.match(sCode, /^S-[2-9A-HJ-NP-Z]{6}$/);
   assert.match(tCode, /^T-[2-9A-HJ-NP-Z]{6}$/);
+});
+
+test("buildSessionCookieHeader adds Secure only for HTTPS requests", () => {
+  const httpReq = new Request("http://172.20.10.3:3099/api/auth/login");
+  const httpsReq = new Request("https://aistudyhub.dpdns.org/api/auth/login");
+  const proxiedHttpsReq = new Request("http://internal/api/auth/login", {
+    headers: { "x-forwarded-proto": "https" },
+  });
+
+  assert.equal(buildSessionCookieHeader("tok", httpReq).includes("; Secure"), false);
+  assert.equal(buildSessionCookieHeader("tok", httpsReq).includes("; Secure"), true);
+  assert.equal(buildSessionCookieHeader("tok", proxiedHttpsReq).includes("; Secure"), true);
 });
